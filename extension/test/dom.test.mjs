@@ -276,6 +276,27 @@ test('一页多题：scoreInputCount 与按 boxIndex 精准写入/校验多个�
   assert.throws(() => t.adapter.setScore(cfg, 3, 6, { boxIndex: 5 }), /找不到第 6 个分数输入框/);
 });
 
+test('inspectScoreButtons：统计可见打分板按钮并检测重复分值', () => {
+  const { t } = page(`<button class="sb">0</button><button class="sb">1</button><button class="sb">2</button><button class="sb">2</button>`);
+  const info = t.wizard.inspectScoreButtons('.sb');
+  assert.equal(info.count, 4);
+  assert.deepEqual([...info.labels], ['0', '1', '2', '2']);
+  assert.deepEqual([...info.duplicates], ['2']);
+});
+
+test('testScoreAndJump：真实写分、读回校验、提交并确认答卷翻页', async () => {
+  const { doc, t } = page(`<img class="answer" src="http://localhost/p1.png" /><input id="score" /><button id="submit">提交</button>`);
+  const img = doc.querySelector('img');
+  fakeImg(img);
+  doc.getElementById('submit').addEventListener('click', () => {
+    setTimeout(() => img.setAttribute('src', 'http://localhost/p2.png'), 150);
+  });
+  const res = await t.wizard.testScoreAndJump(baseCfg(), 5, 6, 1500);
+  assert.equal(res.ok, true);
+  assert.equal(doc.getElementById('score').value, '5');
+  assert.match(res.steps.join('\n'), /适配链路全部通畅/);
+});
+
 test('waitForNext：多张图逐张加载时，等最后一张也换掉才算换卷', async () => {
   const { doc, t } = page(`<div><img class="answer" src="http://localhost/a1.png" /><img class="answer" src="http://localhost/a2.png" /></div>`);
   const [i1, i2] = doc.querySelectorAll('img');

@@ -188,7 +188,29 @@ export function startAdapt() {
   state.value = { view: 'adapt', draft: existing ? structuredClone(existing) : emptyConfig() };
 }
 
+async function recordRecentTitles(exam?: string, qNo?: string, lastDraft?: AdapterConfig) {
+  const cur = settings.value;
+  const patch: Partial<import('../../shared/protocol').Settings> = {};
+  const e = exam?.trim();
+  const q = qNo?.trim();
+  if (e) {
+    patch.recentExamTitles = [e, ...(cur?.recentExamTitles ?? []).filter((x) => x !== e)].slice(0, 10);
+  }
+  if (q) {
+    patch.recentQuestionNos = [q, ...(cur?.recentQuestionNos ?? []).filter((x) => x !== q)].slice(0, 10);
+  }
+  if (lastDraft) {
+    patch.lastAdaptDraft = structuredClone(lastDraft);
+  }
+  if (Object.keys(patch).length === 0) return;
+  try {
+    settings.value = await bg<import('../../shared/protocol').Settings>({ cmd: 'settings.set', settings: patch });
+  } catch { /* non-blocking */ }
+}
+
 export async function saveDraft(draft: AdapterConfig) {
+  if (draft.examTitle.fixed !== undefined) draft.examTitle.fixed = draft.examTitle.fixed.trim() || undefined;
+  if (draft.questionNo.fixed !== undefined) draft.questionNo.fixed = draft.questionNo.fixed.trim() || undefined;
   try {
     const p = await bg<import('../../shared/protocol').Preset>({
       cmd: 'adapter.save',
@@ -198,6 +220,7 @@ export async function saveDraft(draft: AdapterConfig) {
       config: draft,
     });
     preset.value = p;
+    void recordRecentTitles(draft.examTitle.fixed, draft.questionNo.fixed, draft);
     setNotice('ok', '适配已保存，下次打开这个平台会自动使用');
     await lookupTask(p.config);
   } catch (e) { setNotice('error', errText(e)); }
@@ -219,6 +242,7 @@ export async function saveTask(form: TaskForm) {
     const task = await bg<TaskInfo>({ cmd: 'task.upsert', task: form.toTaskInput(location.host) });
     form.commit(task);
     applyTaskContext(task);
+    void recordRecentTitles(task.exam.exam, task.exam.q_index);
     lastFingerprint.value = '';
     autoAttempted.value = '';
     setNotice('ok', '题目设置已保存');
