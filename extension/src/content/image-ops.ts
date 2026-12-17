@@ -74,11 +74,11 @@ export function enhanceHandwritingPixels(data: Uint8ClampedArray): void {
     }
   }
 
-  // 防止全黑/全白纯色图除零或放大噪声
+  // 防止纯色或极低对比度图像（如全暗/纯灰）被强行拉伸放大噪声
+  if (whitePoint - blackPoint < 40) return;
   const low = Math.min(blackPoint, 90);
   const high = Math.max(whitePoint, low + 40);
   const span = high - low;
-  if (span < 40) return;
 
   // 预计算 256 级查找表（线性拉伸 + 轻度 gamma 1.18 压深淡笔迹）
   const lut = new Uint8ClampedArray(256);

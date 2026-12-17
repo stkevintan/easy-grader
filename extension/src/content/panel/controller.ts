@@ -118,13 +118,15 @@ export function refreshBoxCount(): number {
   return detectedBoxCount.value;
 }
 
-/** 一页多题时返回当前目标给分框索引（0-based）；单框场景返回 undefined 保持原有严格校验 */
+/** 一页多题时返回当前目标给分框索引（0-based）；显式配置了越界索引时原样透传以便 inputTarget 明确报错，绝不静默回退错写到第 1 框 */
 function activeBoxIndex(cfg: AdapterConfig): number | undefined {
   const count = scoreInputCount(cfg);
   detectedBoxCount.value = Math.max(1, count);
-  if (count <= 1) return undefined;
-  const idx = taskImageOpts.value.boxIndex ?? 0;
-  return Number.isInteger(idx) && idx >= 0 && idx < count ? idx : 0;
+  const idx = taskImageOpts.value.boxIndex;
+  if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0) {
+    if (count > 1 || idx > 0) return idx;
+  }
+  return count > 1 ? 0 : undefined;
 }
 
 export async function updateTaskImageOpts(task: TaskInfo, patch: Partial<TaskImageOptions>) {

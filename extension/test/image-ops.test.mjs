@@ -59,4 +59,17 @@ test('enhanceHandwritingPixels：纯白或纯黑单色图不发生异常或溢�
   for (let i = 3; i < black.length; i += 4) black[i] = 255;
   ops.enhanceHandwritingPixels(black);
   assert.equal(black[0], 0);
+
+  // 极低对比度暗图（亮度 45-55）应保持原样，不拉伸放大噪声
+  const lowContrast = new Uint8ClampedArray(64 * 4);
+  for (let p = 0; p < 64; p++) {
+    const v = p % 2 === 0 ? 45 : 55;
+    lowContrast[p * 4] = v;
+    lowContrast[p * 4 + 1] = v;
+    lowContrast[p * 4 + 2] = v;
+    lowContrast[p * 4 + 3] = 255;
+  }
+  ops.enhanceHandwritingPixels(lowContrast);
+  assert.equal(lowContrast[0], 45);
+  assert.equal(lowContrast[4], 55);
 });

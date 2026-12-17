@@ -106,8 +106,8 @@ export function CropPreviewView({ task }: Props) {
         enhance,
       });
       if (!mountedRef.current) return;
-      setNotice('ok', cleanCrop ? '已应用答卷截取区域，后续同题答卷将自动按此区域切题' : '已保存答卷图像处理设置');
       closeCropPreview(task);
+      setNotice('ok', cleanCrop ? '已应用答卷截取区域，后续同题答卷将自动按此区域切题' : '已保存答卷图像处理设置');
     } finally {
       if (mountedRef.current) setSaving(false);
     }
