@@ -258,6 +258,24 @@ test('changeState：多张答卷图逐张判断', () => {
   assert.equal(cs(['a1'], ['blank#loading']), 'none', '画布被清空');
 });
 
+test('一页多题：scoreInputCount 与按 boxIndex 精准写入/校验多个给分框', async () => {
+  const { doc, t } = page(`<input class="s" /><input class="s" /><input class="s" />`);
+  const cfg = baseCfg({ scoreInput: { selectors: ['.s'] } });
+  assert.equal(t.adapter.scoreInputCount(cfg), 3);
+
+  t.adapter.setScore(cfg, 2, 6, { boxIndex: 0 });
+  t.adapter.setScore(cfg, 4.5, 6, { boxIndex: 1 });
+  t.adapter.setScore(cfg, 6, 6, { boxIndex: 2 });
+
+  const inputs = doc.querySelectorAll('.s');
+  assert.equal(inputs[0].value, '2');
+  assert.equal(inputs[1].value, '4.5');
+  assert.equal(inputs[2].value, '6');
+  assert.equal(await t.adapter.verifyScore(cfg, 4.5, 500, 1), true);
+  assert.equal(t.adapter.readScore(cfg, 2), '6');
+  assert.throws(() => t.adapter.setScore(cfg, 3, 6, { boxIndex: 5 }), /找不到第 6 个分数输入框/);
+});
+
 test('waitForNext：多张图逐张加载时，等最后一张也换掉才算换卷', async () => {
   const { doc, t } = page(`<div><img class="answer" src="http://localhost/a1.png" /><img class="answer" src="http://localhost/a2.png" /></div>`);
   const [i1, i2] = doc.querySelectorAll('img');

@@ -1,8 +1,8 @@
 /** 就绪视图：已有任务，等待评分（或全自动两份之间的间隔） */
 import { h } from 'preact';
 import type { TaskInfo } from '../../../shared/protocol';
-import { isAuto, judgeOnce, openConsole, openTaskForm, pauseAuto, resumeAuto, setMode, setTargetCount } from '../controller';
-import { batchCount, committing, compactMode, mode, ocrKeywords, sessionCount, targetCount, targetCountError, targetCountInput, user } from '../store';
+import { isAuto, judgeOnce, openConsole, openCropPreview, openTaskForm, pauseAuto, refreshBoxCount, resumeAuto, setMode, setTargetCount, updateTaskImageOpts } from '../controller';
+import { batchCount, committing, compactMode, detectedBoxCount, mode, ocrKeywords, sessionCount, targetCount, targetCountError, targetCountInput, taskImageOpts, user } from '../store';
 
 const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(1);
 
@@ -66,6 +66,54 @@ export function ReadyView({ task }: Props) {
           onInput={(e) => { ocrKeywords.value = (e.target as HTMLInputElement).value; }}
         />
       </div>
+
+      <div class="img-bar">
+        <div class="img-bar-tags">
+          <span class="img-bar-title">答卷图像</span>
+          {taskImageOpts.value.crop && <span class="chip on">已切题</span>}
+          {taskImageOpts.value.stitch === 'horizontal' && <span class="chip on">横向拼接</span>}
+          {taskImageOpts.value.enhance && <span class="chip on">字迹增强</span>}
+        </div>
+        <div class="img-bar-actions">
+          <label class="mini-check">
+            <input
+              type="checkbox"
+              disabled={running}
+              checked={Boolean(taskImageOpts.value.enhance)}
+              onChange={(e) => void updateTaskImageOpts(task, { enhance: (e.target as HTMLInputElement).checked })}
+            />
+            <span>字迹增强</span>
+          </label>
+          <button type="button" class="link" disabled={running} onClick={() => openCropPreview(task)}>
+            预览 / 切题
+          </button>
+        </div>
+      </div>
+
+      {detectedBoxCount.value > 1 && (
+        <div class="box-picker">
+          <div class="box-picker-head">
+            <span>一页多题：检测到 {detectedBoxCount.value} 个给分框</span>
+            <button type="button" class="link" disabled={running} onClick={() => refreshBoxCount()}>重新检测</button>
+          </div>
+          <div class="preset-chips">
+            {Array.from({ length: detectedBoxCount.value }, (_, idx) => {
+              const active = (taskImageOpts.value.boxIndex ?? 0) === idx;
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  disabled={running}
+                  class={`chip ${active ? 'on' : ''}`}
+                  onClick={() => void updateTaskImageOpts(task, { boxIndex: idx })}
+                >
+                  第 {idx + 1} 框
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <p class="muted">
         <button type="button" class="link" onClick={() => void openConsole(`/tasks?taskId=${task.taskId}`)}>在控制台查看此题</button>

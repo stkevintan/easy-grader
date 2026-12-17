@@ -3,7 +3,7 @@ import { h } from 'preact';
 import { useSignal } from '@preact/signals';
 import type { GradingInfo, TaskInfo } from '../../../shared/protocol';
 import { commitScore, confirmAndContinue, isAuto, openConsole, pauseAuto, regradeCurrent } from '../controller';
-import { autoPaused, committing, lastImage, mode, notice, ocrKeywords, state } from '../store';
+import { autoPaused, committing, detectedBoxCount, lastImage, mode, notice, ocrKeywords, state, taskImageOpts } from '../store';
 
 const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(1);
 
@@ -79,6 +79,12 @@ export function ResultView({ task, result: r }: Props) {
         </span>
         <button type="button" class="link" title="在控制台查看这次评分的详情" onClick={() => void openConsole(`/records/${encodeURIComponent(r.gradingId)}`)}>详情</button>
       </div>
+      {detectedBoxCount.value > 1 && (
+        <div class="msg info">
+          一页多题：当前写入目标为 <b>第 {(taskImageOpts.value.boxIndex ?? 0) + 1} / {detectedBoxCount.value} 个给分框</b>
+          （可先点「仅写入分数」，各框填完后再提交）
+        </div>
+      )}
       {autoRunning && (
         <div class="msg warn">
           自动阅卷中不能改分，请先点{' '}

@@ -4,14 +4,15 @@
  * 只操作 store 信号，不直接改 DOM；组件只需读信号和调这里的函数。
  */
 import type { AdapterConfig } from '../../shared/adapter-config';
-import type { FlagsResult, GradingInfo, TaskInfo } from '../../shared/protocol';
+import type { FlagsResult, GradingInfo, TaskImageOptions, TaskInfo } from '../../shared/protocol';
 import { BgError, bg } from '../../shared/protocol';
 import { signal } from '@preact/signals';
-import { AdapterError, confirmUnchanged, fingerprint, fingerprintParts, isTransientFingerprint, readPaperInfo, readScore, rejectText, setScore, submit, typeScore, verifyScore, waitForNext, waitRejectChange } from '../adapter';
+import { AdapterError, confirmUnchanged, fingerprint, fingerprintParts, isTransientFingerprint, readPaperInfo, readScore, rejectText, scoreInputCount, setScore, submit, typeScore, verifyScore, waitForNext, waitRejectChange } from '../adapter';
 import { captureAnswer } from '../capture';
+import { normalizeCropRect } from '../image-ops';
 import {
-  autoAttempted, autoConfirmPending, autoPaused, batchCount, clearNotice, committing, compactMode, effectiveMinConfidence, extVersion, flags, judgeCandidate, outdated, lastFingerprint, lastImage, mode, notice,
-  ocrKeywords, preset, sessionCount, setNotice, settings, state, subjects, targetCount, targetCountError, targetCountInput, taskAutoEnterKey, user,
+  autoAttempted, autoConfirmPending, autoPaused, batchCount, clearNotice, committing, compactMode, detectedBoxCount, effectiveMinConfidence, extVersion, flags, judgeCandidate, outdated, lastFingerprint, lastImage, mode, notice,
+  ocrKeywords, preset, sessionCount, setNotice, settings, state, subjects, targetCount, targetCountError, targetCountInput, taskAutoEnterKey, taskImageOpts, user,
 } from './store';
 import { TaskForm } from './forms/task-form';
 import type { Mode } from './store';
@@ -104,6 +105,61 @@ export async function lookupTask(cfg: AdapterConfig) {
 function applyTaskContext(task: TaskInfo) {
   ocrKeywords.value = typeof task.question?.content?.keywords === 'string' ? task.question.content.keywords : '';
   batchCount.value = 0;
+  const key = taskAutoEnterKey(location.host, task);
+  const saved = settings.value?.taskImageOpts?.[key];
+  taskImageOpts.value = saved ? { ...saved } : {};
+  refreshBoxCount();
+}
+
+export function refreshBoxCount(): number {
+  const cfg = preset.value?.config;
+  const n = cfg ? scoreInputCount(cfg) : 1;
+  detectedBoxCount.value = Math.max(1, n);
+  return detectedBoxCount.value;
+}
+
+/** 一页多题时返回当前目标给分框索引（0-based）；单框场景返回 undefined 保持原有严格校验 */
+function activeBoxIndex(cfg: AdapterConfig): number | undefined {
+  const count = scoreInputCount(cfg);
+  detectedBoxCount.value = Math.max(1, count);
+  if (count <= 1) return undefined;
+  const idx = taskImageOpts.value.boxIndex ?? 0;
+  return Number.isInteger(idx) && idx >= 0 && idx < count ? idx : 0;
+}
+
+export async function updateTaskImageOpts(task: TaskInfo, patch: Partial<TaskImageOptions>) {
+  const next: TaskImageOptions = { ...taskImageOpts.value, ...patch };
+  if ('crop' in patch) {
+    const clean = normalizeCropRect(patch.crop);
+    if (clean) next.crop = clean;
+    else delete next.crop;
+  }
+  if (!next.stitch || next.stitch === 'vertical') delete next.stitch;
+  if (!next.enhance) delete next.enhance;
+  if (typeof next.boxIndex !== 'number' || !Number.isInteger(next.boxIndex) || next.boxIndex < 0) delete next.boxIndex;
+
+  taskImageOpts.value = next;
+  lastFingerprint.value = '';
+  const key = taskAutoEnterKey(location.host, task);
+  const map = { ...(settings.value?.taskImageOpts ?? {}) };
+  if (Object.keys(next).length > 0) map[key] = next;
+  else delete map[key];
+  try {
+    settings.value = await bg<import('../../shared/protocol').Settings>({
+      cmd: 'settings.set',
+      settings: { taskImageOpts: map },
+    });
+  } catch { /* non-blocking */ }
+}
+
+export function openCropPreview(task: TaskInfo) {
+  clearNotice();
+  state.value = { view: 'crop-preview', task };
+}
+
+export function closeCropPreview(task: TaskInfo) {
+  clearNotice();
+  state.value = { view: 'ready', task };
 }
 
 export async function enterTaskDirectly(task: TaskInfo, remember: boolean) {
@@ -204,7 +260,7 @@ export async function judgeOnce(force = false, preCaptured?: string, _changeDept
     if (info.questionNo && info.questionNo !== task.exam.q_index && !cfg.questionNo.fixed) {
       throw new AdapterError(`页面题号变成了「${info.questionNo}」，与当前任务「${task.exam.q_index}」不一致，请到「题目设置」确认`);
     }
-    const image = preCaptured ?? (await captureAnswer(cfg.pics));
+    const image = preCaptured ?? (await captureAnswer(cfg.pics, taskImageOpts.value));
     if (gen !== judgeGeneration) return null; // superseded by a newer request
     lastImage.value = image;
     const fpBefore = fingerprint(cfg);
@@ -227,7 +283,7 @@ export async function judgeOnce(force = false, preCaptured?: string, _changeDept
       try { fpAfter = fingerprint(cfg); } catch { /* ignore */ }
       if (fpAfter && !isTransientFingerprint(fpAfter) && fpAfter !== fpBefore) {
         let newImg: string;
-        try { newImg = await captureAnswer(cfg.pics); } catch {
+        try { newImg = await captureAnswer(cfg.pics, taskImageOpts.value); } catch {
           if (gen !== judgeGeneration || state.value.view !== 'judging') return null;
           compactMode.value = false;
           setNotice('error', '阅卷页面答卷已变化，且获取当前答卷图片失败，请确认页面后重试');
@@ -290,7 +346,7 @@ async function commitScoreInner(score: number, andNext: boolean, autoSubmitted: 
       if (cancel?.aborted) return false;
       if (now !== null) {
         let image: string;
-        try { image = await captureAnswer(cfg.pics); } catch {
+        try { image = await captureAnswer(cfg.pics, taskImageOpts.value); } catch {
           if (cancel?.aborted) return false;
           throw new AdapterError('页面上的答卷已经变了，本次评分作废，请重新获取建议分');
         }
@@ -338,20 +394,21 @@ async function commitScoreInner(score: number, andNext: boolean, autoSubmitted: 
       return false;
     };
 
-    setScore(cfg, score, r.maxScore);
+    const boxIndex = activeBoxIndex(cfg);
+    setScore(cfg, score, r.maxScore, { boxIndex });
     await new Promise<void>((res) => setTimeout(res, 120));
     if (cancel?.aborted) return false;
-    if (!(await verifyScore(cfg, score))) {
+    if (!(await verifyScore(cfg, score, 1200, boxIndex))) {
       if (await pageMoved()) {
         console.warn('[EasyGrader] 写分后页面已翻页，按平台自动提交处理', { want: fmt(score) });
       } else {
         // 平台的受控输入框可能把我们写的值改掉/格式化，先换成更接近真实键盘的写法再试一次
-        const read = readScore(cfg);
+        const read = readScore(cfg, boxIndex);
         console.warn('[EasyGrader] 写分后读回不一致，改用键盘输入重试', { want: fmt(score), read });
-        await typeScore(cfg, score);
-        if (!(await verifyScore(cfg, score, 1500)) && !(await pageMoved())) {
+        await typeScore(cfg, score, boxIndex);
+        if (!(await verifyScore(cfg, score, 1500, boxIndex)) && !(await pageMoved())) {
           throw new AdapterError(
-            `分数写入后读回不一致：写入 ${fmt(score)}，平台的输入框里是「${readScore(cfg) ?? '空'}」。` +
+            `分数写入后读回不一致：写入 ${fmt(score)}，平台的输入框里是「${readScore(cfg, boxIndex) ?? '空'}」。` +
               '可能是平台按自己的步长/上限改了分数，或者拒绝了这次输入，请手动确认',
           );
         }
@@ -405,11 +462,11 @@ async function commitScoreInner(score: number, andNext: boolean, autoSubmitted: 
       console.warn(`[EasyGrader] 平台拒绝提交：${rejected}，改用键盘输入重写`);
       setNotice('warn', `平台提示「${rejected}」，正在重写分数…`);
       if (cancel?.aborted) return false;
-      await typeScore(cfg, score);
+      await typeScore(cfg, score, boxIndex);
       await new Promise<void>((res) => setTimeout(res, 150));
-      if (!(await verifyScore(cfg, score, 1500))) {
+      if (!(await verifyScore(cfg, score, 1500, boxIndex))) {
         throw new AdapterError(
-          `分数写入后读回不一致：写入 ${fmt(score)}，平台的输入框里是「${readScore(cfg) ?? '空'}」。` +
+          `分数写入后读回不一致：写入 ${fmt(score)}，平台的输入框里是「${readScore(cfg, boxIndex) ?? '空'}」。` +
             '可能是平台按自己的步长/上限改了分数，或者拒绝了这次输入，请手动确认',
         );
       }

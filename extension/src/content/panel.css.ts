@@ -134,4 +134,29 @@ textarea.drag-over { border-color: #2563eb; background: #eff6ff; outline: 2px da
 .history-item:first-child { border-top: 0; }
 .history-meta { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
 .history-preview { margin: 2px 0; font-size: 11px; }
+.img-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 8px 0 4px;
+  padding: 5px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; flex-wrap: wrap; }
+.img-bar-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.img-bar-title { font-size: 12px; color: #475569; font-weight: 600; }
+.img-bar-actions { display: flex; align-items: center; gap: 8px; }
+.mini-check { display: inline-flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; cursor: pointer; }
+.box-picker { margin: 6px 0; padding: 6px 8px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; }
+.box-picker-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #1e40af; font-weight: 600; }
+.crop-view { display: flex; flex-direction: column; gap: 8px; }
+.crop-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.seg-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.seg-label { font-size: 12px; color: #475569; font-weight: 600; }
+.seg-group { display: inline-flex; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; }
+.seg-btn { border: 0; background: #fff; color: #334155; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.seg-btn + .seg-btn { border-left: 1px solid #cbd5e1; }
+.seg-btn.active { background: #2563eb; color: #fff; font-weight: 600; }
+.crop-check { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 0; cursor: pointer; }
+.crop-wrap { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 120px;
+  border: 1px solid #cbd5e1; border-radius: 6px; background: #f1f5f9; overflow: hidden; }
+.crop-wrap.loading { cursor: wait; }
+.crop-stage { position: relative; display: inline-block; line-height: 0; user-select: none; touch-action: none; cursor: crosshair; }
+.crop-loading { font-size: 12px; color: #64748b; }
+.crop-img { max-width: 100%; max-height: 280px; width: auto; height: auto; display: block; pointer-events: none; }
+.crop-box { position: absolute; border: 2px dashed #2563eb; background: rgba(37, 99, 235, 0.16);
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.35); pointer-events: none; box-sizing: border-box; }
 `;

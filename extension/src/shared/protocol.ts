@@ -10,6 +10,24 @@ export interface PublicUser {
   credits: number;
 }
 
+export interface CropRect {
+  /** 归一化比例 [0, 1] */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type StitchDirection = 'vertical' | 'horizontal';
+
+export interface TaskImageOptions {
+  crop?: CropRect;
+  stitch?: StitchDirection;
+  enhance?: boolean;
+  /** 一页多题时对应的给分框索引（0-based，未设置则默认单框） */
+  boxIndex?: number;
+}
+
 export interface Settings {
   serverUrl: string;
   /** 自动连续阅卷时，置信度低于该值就暂停让人工确认 */
@@ -18,6 +36,8 @@ export interface Settings {
   autoIntervalMs: number;
   /** 已记住「直接进入阅卷，不再询问」的任务键列表（platformHost::exam::q_index） */
   autoEnterTasks?: string[];
+  /** 按任务键（platformHost::exam::q_index）持久化的答卷裁剪、拼接方向、字迹增强与给分框索引 */
+  taskImageOpts?: Record<string, TaskImageOptions>;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

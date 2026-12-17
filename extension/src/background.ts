@@ -282,6 +282,10 @@ async function handle(req: BgRequest, sender: Sender): Promise<unknown> {
       if (Array.isArray(next.autoEnterTasks)) {
         next.autoEnterTasks = [...new Set(next.autoEnterTasks.filter((x): x is string => typeof x === 'string' && x.length > 0))].slice(-100);
       }
+      if (next.taskImageOpts && typeof next.taskImageOpts === 'object') {
+        const entries = Object.entries(next.taskImageOpts).slice(-100);
+        next.taskImageOpts = Object.fromEntries(entries);
+      }
       await store.set({ settings: next });
       return settings();
     }

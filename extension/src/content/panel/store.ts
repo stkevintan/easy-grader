@@ -6,7 +6,7 @@
  */
 import { signal, computed } from '@preact/signals';
 import type { AdapterConfig } from '../../shared/adapter-config';
-import type { ClientFlags, GradingInfo, PublicUser, Settings, TaskInfo } from '../../shared/protocol';
+import type { ClientFlags, GradingInfo, PublicUser, Settings, TaskImageOptions, TaskInfo } from '../../shared/protocol';
 import { SAFE_FLAGS, compareVersions } from '../../shared/protocol';
 import { TaskForm } from './forms/task-form';
 
@@ -18,6 +18,7 @@ export type PanelState =
   | { view: 'confirm-task'; task: TaskInfo }
   | { view: 'task'; form: TaskForm; existingTask: TaskInfo | null }
   | { view: 'ready'; task: TaskInfo }
+  | { view: 'crop-preview'; task: TaskInfo }
   | { view: 'judging'; task: TaskInfo; auto: boolean }
   | { view: 'result'; task: TaskInfo; result: GradingInfo }
   | { view: 'waiting'; task: TaskInfo; auto: boolean };
@@ -77,6 +78,10 @@ export const batchCount      = signal(0);
 export const ocrKeywords     = signal('');
 /** 隐藏面板并提速：收起为右下角状态浮标，暂停/完成/异常时自动展开 */
 export const compactMode     = signal(false);
+/** 当前任务的答卷图像处理选项（裁剪框、纵/横拼接、字迹增强、一页多题给分框索引） */
+export const taskImageOpts   = signal<TaskImageOptions>({});
+/** 当前页面检测到的可见给分框数量（>1 表示一页多题） */
+export const detectedBoxCount = signal(1);
 /** 适配向导点选中：面板收成一条，让出页面操控权 */
 export const isPicking        = signal(false);
 

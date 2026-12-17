@@ -12,6 +12,7 @@ import { AdaptView } from './views/AdaptView';
 import { ConfirmTaskView } from './views/ConfirmTaskView';
 import { TaskFormView } from './views/TaskFormView';
 import { ReadyView } from './views/ReadyView';
+import { CropPreviewView } from './views/CropPreviewView';
 import { ResultView } from './views/ResultView';
 import { JudgingView, WaitingView } from './views/InProgressViews';
 import { ModeBar } from './views/ModeBar';
@@ -28,8 +29,9 @@ export function PanelApp() {
       case 'adapt':        return <AdaptView draft={s.draft} />;
       case 'confirm-task': return <ConfirmTaskView task={s.task} />;
       case 'task':         return <TaskFormView form={s.form} existingTask={s.existingTask} />;
-      case 'ready':   return <ReadyView task={s.task} />;
-      case 'judging': return <JudgingView task={s.task} />;
+      case 'ready':        return <ReadyView task={s.task} />;
+      case 'crop-preview': return <CropPreviewView task={s.task} />;
+      case 'judging':      return <JudgingView task={s.task} />;
       case 'result':  return <ResultView task={s.task} result={s.result} />;
       case 'waiting': return <WaitingView task={s.task} auto={s.auto} />;
     }

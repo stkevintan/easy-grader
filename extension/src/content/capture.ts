@@ -3,7 +3,8 @@
  * 多张时纵向拼接，最后缩放并编码成 JPEG，控制上传体积。
  */
 import type { PicConfig } from '../shared/adapter-config';
-import { bg } from '../shared/protocol';
+import { bg, type TaskImageOptions } from '../shared/protocol';
+import { cropRectToPixels, enhanceHandwritingPixels, normalizeCropRect } from './image-ops';
 import { isVisible, queryAll } from './dom';
 
 export class CaptureError extends Error {}
@@ -110,11 +111,15 @@ async function readOne(el: HTMLElement, type: PicConfig['type']): Promise<string
   }
 }
 
-/** 纵向拼接、限宽缩放、转 JPEG */
-async function compose(dataUrls: string[]): Promise<string> {
+/** 拼接（支持纵向/横向）、先裁剪再限宽缩放、可选手写字迹去灰增强、转 JPEG */
+async function compose(dataUrls: string[], opts?: TaskImageOptions): Promise<string> {
   const imgs = await Promise.all(dataUrls.map(loadImage));
-  // 单张原图在尺寸和体积允许时直接使用：手写答卷再压缩一次会明显丢笔画细节
-  if (dataUrls.length === 1) {
+  const crop = normalizeCropRect(opts?.crop);
+  const stitch = opts?.stitch === 'horizontal' ? 'horizontal' : 'vertical';
+  const enhance = Boolean(opts?.enhance);
+
+  // 单张原图且无需裁剪/增强、尺寸和体积都在上限内时直接使用原图，避免二次 JPEG 压缩损伤笔画
+  if (dataUrls.length === 1 && !crop && !enhance) {
     const img = imgs[0];
     if (
       img.naturalWidth <= MAX_WIDTH &&
@@ -124,25 +129,75 @@ async function compose(dataUrls: string[]): Promise<string> {
       return dataUrls[0];
     }
   }
-  const width = Math.min(MAX_WIDTH, Math.max(...imgs.map((i) => i.naturalWidth)));
-  const heights = imgs.map((i) => (i.naturalHeight * width) / i.naturalWidth);
-  const total = heights.reduce((a, b) => a + b, 0);
-  const k = Math.min(1, MAX_TOTAL_HEIGHT / total);
-  const c = document.createElement('canvas');
-  c.width = Math.round(width * k);
-  c.height = Math.round(total * k);
-  const ctx = c.getContext('2d')!;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, c.width, c.height);
-  let y = 0;
-  imgs.forEach((img, i) => {
-    const h = heights[i] * k;
-    ctx.drawImage(img, 0, y, c.width, h);
-    y += h;
-  });
-  return c.toDataURL('image/jpeg', 0.95);
+
+  // 第一步：将多张图按指定方向拼成一张完整画布（不提前过度压缩，便于后续高分辨率裁剪）
+  const stitchCanvas = document.createElement('canvas');
+  const stitchCtx = stitchCanvas.getContext('2d')!;
+  stitchCtx.imageSmoothingEnabled = true;
+  stitchCtx.imageSmoothingQuality = 'high';
+
+  if (stitch === 'horizontal' && imgs.length > 1) {
+    const baseHeight = Math.min(MAX_WIDTH, Math.max(...imgs.map((i) => i.naturalHeight)));
+    const widths = imgs.map((i) => (i.naturalWidth * baseHeight) / i.naturalHeight);
+    const totalW = widths.reduce((a, b) => a + b, 0);
+    const k = Math.min(1, MAX_TOTAL_HEIGHT / totalW);
+    stitchCanvas.width = Math.max(1, Math.round(totalW * k));
+    stitchCanvas.height = Math.max(1, Math.round(baseHeight * k));
+    stitchCtx.fillStyle = '#fff';
+    stitchCtx.fillRect(0, 0, stitchCanvas.width, stitchCanvas.height);
+    let x = 0;
+    imgs.forEach((img, i) => {
+      const w = widths[i] * k;
+      stitchCtx.drawImage(img, x, 0, w, stitchCanvas.height);
+      x += w;
+    });
+  } else {
+    const maxRawW = Math.max(...imgs.map((i) => i.naturalWidth));
+    // 有裁剪框时尽量保留原始分辨率（上限 2x MAX_WIDTH），确保裁出子区域仍够清晰
+    const capW = crop ? MAX_WIDTH * 2 : MAX_WIDTH;
+    const baseWidth = Math.min(capW, maxRawW);
+    const heights = imgs.map((i) => (i.naturalHeight * baseWidth) / i.naturalWidth);
+    const totalH = heights.reduce((a, b) => a + b, 0);
+    const capH = crop ? MAX_TOTAL_HEIGHT * 2 : MAX_TOTAL_HEIGHT;
+    const k = Math.min(1, capH / totalH);
+    stitchCanvas.width = Math.max(1, Math.round(baseWidth * k));
+    stitchCanvas.height = Math.max(1, Math.round(totalH * k));
+    stitchCtx.fillStyle = '#fff';
+    stitchCtx.fillRect(0, 0, stitchCanvas.width, stitchCanvas.height);
+    let y = 0;
+    imgs.forEach((img, i) => {
+      const h = heights[i] * k;
+      stitchCtx.drawImage(img, 0, y, stitchCanvas.width, h);
+      y += h;
+    });
+  }
+
+  // 第二步：如有裁剪框，从拼接图裁出目标区域并限宽缩放至 MAX_WIDTH / MAX_TOTAL_HEIGHT
+  let outCanvas = stitchCanvas;
+  if (crop) {
+    const { sx, sy, sw, sh } = cropRectToPixels(crop, stitchCanvas.width, stitchCanvas.height);
+    const scale = Math.min(1, MAX_WIDTH / sw, MAX_TOTAL_HEIGHT / sh);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(sw * scale));
+    c.height = Math.max(1, Math.round(sh * scale));
+    const ctx = c.getContext('2d')!;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(stitchCanvas, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    outCanvas = c;
+  }
+
+  // 第三步：可选手写字迹去灰与对比度增强
+  if (enhance) {
+    const outCtx = outCanvas.getContext('2d')!;
+    const imgData = outCtx.getImageData(0, 0, outCanvas.width, outCanvas.height);
+    enhanceHandwritingPixels(imgData.data);
+    outCtx.putImageData(imgData, 0, 0);
+  }
+
+  return outCanvas.toDataURL('image/jpeg', 0.95);
 }
 
 function pickPics(cfg: PicConfig): HTMLElement[] {
@@ -178,8 +233,19 @@ async function waitForPics(cfg: PicConfig, timeoutMs: number): Promise<HTMLEleme
   }
 }
 
-export async function captureAnswer(cfg: PicConfig): Promise<string> {
+export async function captureAnswer(cfg: PicConfig, opts?: TaskImageOptions): Promise<string> {
   const parts: string[] = [];
   for (const el of await waitForPics(cfg, 3000)) parts.push(await readOne(el, cfg.type));
-  return compose(parts);
+  return compose(parts, opts);
+}
+
+/** 抓取答卷原始未裁剪拼接图（用于预览与拖拽框选切题），支持切换纵/横拼接和字迹增强实时预览 */
+export async function captureAnswerPreview(
+  cfg: PicConfig,
+  opts?: Pick<TaskImageOptions, 'stitch' | 'enhance'>,
+): Promise<{ dataUrl: string; count: number }> {
+  const parts: string[] = [];
+  for (const el of await waitForPics(cfg, 3000)) parts.push(await readOne(el, cfg.type));
+  const dataUrl = await compose(parts, { stitch: opts?.stitch, enhance: opts?.enhance });
+  return { dataUrl, count: parts.length };
 }
