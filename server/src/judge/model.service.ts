@@ -711,11 +711,19 @@ export class ModelService implements OnModuleInit {
     fromReference: boolean;
   }> {
     const majorKey = task.majorInput?.key ?? 'command';
-    const cmdText = typeof task.question?.content?.command === 'string' ? task.question.content.command.trim() : '';
-    const targetCmdText =
-      typeof task.question?.content?.target_command === 'string' ? task.question.content.target_command.trim() : '';
+    const c = task.question?.content ?? {};
+    const cmdText = typeof c.command === 'string' ? c.command.trim() : '';
+    const targetCmdText = typeof c.target_command === 'string' ? c.target_command.trim() : '';
+    const resourceText = typeof c.resource === 'string' ? c.resource.trim() : '';
+    const targetText = typeof c.target === 'string' ? c.target.trim() : '';
+    const extraText = typeof task.question?.extra === 'string' ? task.question.extra.trim() : '';
     const majorRubricText = majorKey !== 'reference' && majorKey !== 'title' ? (task.rubric?.trim() ?? '') : '';
-    const rubricText = [majorRubricText, cmdText && cmdText !== majorRubricText ? cmdText : '', targetCmdText]
+    const rubricText = [
+      majorRubricText,
+      cmdText && cmdText !== majorRubricText ? cmdText : '',
+      targetCmdText,
+      extraText,
+    ]
       .filter(Boolean)
       .join('\n');
     const refText = (task.referenceAnswer?.trim() || (majorKey === 'reference' ? task.rubric?.trim() : '') || '').trim();
@@ -764,6 +772,8 @@ export class ModelService implements OnModuleInit {
       `你是一名资深的${task.subject}阅卷组长。请将下面这道题的评分标准拆解为结构化的「得分要点列表」。`,
       `满分：${task.maxScore} 分；最小给分步长：${step} 分。`,
       task.questionText?.trim() ? `【题目】\n${task.questionText.trim()}` : '',
+      resourceText ? `【材料】\n${resourceText}` : '',
+      targetText ? `【作答要求】\n${targetText}` : '',
       hasRef ? `【参考答案】\n${refText}` : '',
       hasRubric ? `【评分标准 / 细则】\n${rubricText}` : '',
       [
@@ -779,9 +789,17 @@ export class ModelService implements OnModuleInit {
       .filter(Boolean)
       .join('\n\n');
 
-    const r = await this.withRetry('生成得分要点草稿', () =>
-      this.requestCompletion(m, undefined, prompt, m.ocrReasoningEffort),
-    );
+    let r: { text: string; response: TraceResponse };
+    try {
+      r = await this.withRetry('生成得分要点草稿', () =>
+        this.requestCompletion(m, undefined, prompt, m.ocrReasoningEffort),
+      );
+    } catch (e) {
+      if (e instanceof ModelOutputError) {
+        throw new BadGatewayException('AI 生成得分要点草稿失败，请稍后重试');
+      }
+      throw e;
+    }
     let j: Record<string, unknown>;
     try {
       j = extractJson(r.text);
@@ -819,7 +837,7 @@ export class ModelService implements OnModuleInit {
     return { points, rule, fromReference };
   }
 
-  /** 考情分析报告：仅基于不含个人信息的聚合统计、得分分布与高频评分说明生成教学诊断与变式训练 */
+  /** 考情分析报告：仅基于不含个人信息的纯数字聚合统计与得分分布生成教学诊断与变式训练 */
   async generateAnalyticsReport(
     input: {
       subject: string;
@@ -835,7 +853,6 @@ export class ModelService implements OnModuleInit {
       passRate: number;
       lowRate: number;
       distribution: { score: number; count: number; ratio: number }[];
-      topReasons: { reason: string; count: number }[];
     },
     profile = 'default',
   ): Promise<{
@@ -849,11 +866,10 @@ export class ModelService implements OnModuleInit {
       if (profile !== 'default' && m !== this.profiles.config('default')) {
         throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
       }
-      const topReasonText = input.topReasons[0]?.reason || '关键得分点遗漏或表述不规范';
       return {
         summary: `本次「${input.examTitle || '未命名考试'}」第 ${input.questionNo} 题（${input.subject}，满分 ${input.maxScore} 分）共统计 ${input.total} 份有效答卷，平均分 ${input.avgScore.toFixed(1)} 分，满分率 ${(input.fullRate * 100).toFixed(0)}%，及格率 ${(input.passRate * 100).toFixed(0)}%。（mock 模式示范报告）`,
         weakPoints: [
-          `高频评分关注项集中在：${topReasonText}`,
+          '中等分数段聚集明显，关键得分要点覆盖不够完整',
           '部分作答只答出浅层结论，缺少结合题干材料的展开分析',
         ],
         teachingAdvice: [
@@ -876,18 +892,14 @@ export class ModelService implements OnModuleInit {
     const distLines = input.distribution.length
       ? input.distribution.map((b) => `- ${b.score} 分：${b.count} 份（${(b.ratio * 100).toFixed(1)}%）`).join('\n')
       : '无分布数据';
-    const reasonLines = input.topReasons.length
-      ? input.topReasons.map((r, i) => `${i + 1}. ${r.reason}（出现 ${r.count} 次）`).join('\n')
-      : '暂无集中评分说明';
 
     const prompt = [
-      `你是一名资深的${input.subject}教研员。请根据以下单题聚合统计数据，撰写一份简明、可直接用于课堂讲评的「考情分析报告」。`,
+      `你是一名资深的${input.subject}教研员。请根据以下单题纯数字聚合统计数据，撰写一份简明、可直接用于课堂讲评的「考情分析报告」。`,
       `题目信息：${input.examTitle || '未命名考试'} 第 ${input.questionNo} 题（${input.questionType || '主观题'}，满分 ${input.maxScore} 分）`,
       input.questionText?.trim() ? `【题目】\n${input.questionText.trim().slice(0, 1200)}` : '',
       input.rubric?.trim() ? `【评分标准】\n${input.rubric.trim().slice(0, 1200)}` : '',
       `【统计概览】有效答卷 ${input.total} 份，平均分 ${input.avgScore.toFixed(2)} 分，满分率 ${(input.fullRate * 100).toFixed(1)}%，及格率（≥60%）${(input.passRate * 100).toFixed(1)}%，低分率（<30%）${(input.lowRate * 100).toFixed(1)}%。`,
       `【得分分布】\n${distLines}`,
-      `【非满分答卷高频评分说明（含得分与扣分点说明，请结合题目识别薄弱项）】\n${reasonLines}`,
       [
         '请只输出合法 JSON，不要附带任何解释或代码块标记：',
         '{',

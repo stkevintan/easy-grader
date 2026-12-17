@@ -147,4 +147,6 @@ export class SaveRubricDto {
   @IsOptional() @IsBoolean() fromReference?: boolean;
   /** 可选：前端起草或加载时的依据哈希，若与任务当前依据不符返回 409 */
   @IsOptional() @IsString() @Length(8, 32) basis?: string;
+  /** 可选：乐观锁版本号，若与当前任务 rubricVersion 不符返回 409 */
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) expectedVersion?: number;
 }

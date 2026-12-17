@@ -137,19 +137,25 @@ export function validateRubric(
   return null;
 }
 
-/** 计算题目依据文本的 sha256 短哈希（纳入题干、参考答案、主评分输入及细则字段，检测评分标准改过） */
+/** 计算题目依据文本的 sha256 短哈希（纳入题干、材料、作答要求、参考答案、主评分输入、细则及补充说明） */
 export function rubricBasisHash(
   task: Pick<GradingTask, 'questionText' | 'referenceAnswer' | 'rubric' | 'question'>,
 ): string {
-  const cmd = typeof task.question?.content?.command === 'string' ? task.question.content.command : '';
-  const targetCmd =
-    typeof task.question?.content?.target_command === 'string' ? task.question.content.target_command : '';
+  const c = task.question?.content ?? {};
+  const cmd = typeof c.command === 'string' ? c.command : '';
+  const targetCmd = typeof c.target_command === 'string' ? c.target_command : '';
+  const resource = typeof c.resource === 'string' ? c.resource : '';
+  const target = typeof c.target === 'string' ? c.target : '';
+  const extra = typeof task.question?.extra === 'string' ? task.question.extra : '';
   const payload = [
     task.questionText ?? '',
+    resource,
+    target,
     task.referenceAnswer ?? '',
     task.rubric ?? '',
     cmd,
     targetCmd,
+    extra,
   ].join('\n---\n');
   return createHash('sha256').update(payload).digest('hex').slice(0, 16);
 }

@@ -90,20 +90,15 @@ export class JudgeService {
     });
     const structure = { exam, question, majorInput, ...flat, scoreStep: dto.scoreStep ?? 1 };
     if (existing) {
-      // 按 docs/point-grading.md 3.4 节：
-      // 分制未变时只更新题目字段，避免把并发刚确认或清除的 rubricPoints 覆写回旧值；
-      // 分制变化时在同一事务内重新读取最新要点、递增 rubricVersion 并在不合法时退回待确认。
-      const scaleChanged =
-        existing.maxScore !== structure.maxScore || existing.scoreStep !== structure.scoreStep;
-      if (!scaleChanged) {
-        await this.tasks.update({ id: existing.id, userId }, structure);
-        return toTaskInfo(await this.taskEntity(userId, existing.id));
-      }
+      // 按 docs/point-grading.md 3.4 节：统一在事务内读取最新任务，
+      // 防止并发修改分制时跳过复检，也不覆盖并发刚确认或清除的 rubricPoints。
       const saved = await this.tasks.manager.transaction(async (em) => {
         const latest = await em.findOneBy(GradingTask, { id: existing.id, userId });
         if (!latest) throw new NotFoundException('阅卷任务不存在');
+        const scaleChanged =
+          latest.maxScore !== structure.maxScore || latest.scoreStep !== structure.scoreStep;
         Object.assign(latest, structure);
-        if (latest.rubricPoints) {
+        if (scaleChanged && latest.rubricPoints) {
           const nextVer = Math.max(latest.rubricVersion ?? 0, latest.rubricPoints.version ?? 0) + 1;
           const err = validateRubric(latest.rubricPoints, structure.maxScore, structure.scoreStep);
           latest.rubricVersion = nextVer;
@@ -433,10 +428,14 @@ export class JudgeService {
       if (dto.basis && dto.basis !== currentBasis) {
         throw new ConflictException('题目或评分标准已在其他地方更新，请刷新后重新核对要点再确认');
       }
+      const currentVer = Math.max(task.rubricVersion ?? 0, task.rubricPoints?.version ?? 0);
+      if (dto.expectedVersion !== undefined && dto.expectedVersion !== currentVer) {
+        throw new ConflictException('得分要点已被其他窗口修改，请刷新后重新确认');
+      }
       const err = validateRubric({ points, rule }, task.maxScore, task.scoreStep);
       if (err) throw new BadRequestException(err);
 
-      const nextVer = Math.max(task.rubricVersion ?? 0, task.rubricPoints?.version ?? 0) + 1;
+      const nextVer = currentVer + 1;
       const rubricPoints: Rubric = {
         points,
         rule,
@@ -469,20 +468,33 @@ export class JudgeService {
 
   async taskAnalytics(userId: number, taskId: number) {
     const task = await this.taskEntity(userId, taskId);
+    return this.computeTaskAnalytics(userId, task);
+  }
+
+  private async computeTaskAnalytics(userId: number, task: GradingTask) {
     const rows = await this.records.find({
       where: { userId, taskId: task.id, status: 'done' },
       select: ['id', 'imageSha256', 'aiScore', 'finalScore', 'confirmedAt', 'reasons', 'createdAt'],
       order: { id: 'DESC' },
     });
 
-    // 按答卷 imageSha256 去重：同一份答卷重评（force: true）只取一条代表记录（优先最新已确认，否则最新完成）
+    // 按答卷 imageSha256 去重：同一份答卷重评（force: true）只取一条代表记录
+    // 优先最新确认（按 confirmedAt 降序，相同则按 id 降序），均未确认则取最新完成的记录
     const byPaper = new Map<string, (typeof rows)[number]>();
     for (const r of rows) {
       const prev = byPaper.get(r.imageSha256);
       if (!prev) {
         byPaper.set(r.imageSha256, r);
-      } else if (!prev.confirmedAt && r.confirmedAt) {
+        continue;
+      }
+      if (r.confirmedAt && !prev.confirmedAt) {
         byPaper.set(r.imageSha256, r);
+      } else if (r.confirmedAt && prev.confirmedAt) {
+        const tNew = new Date(r.confirmedAt).getTime();
+        const tPrev = new Date(prev.confirmedAt).getTime();
+        if (tNew > tPrev || (tNew === tPrev && r.id > prev.id)) {
+          byPaper.set(r.imageSha256, r);
+        }
       }
     }
 
@@ -560,8 +572,9 @@ export class JudgeService {
   }
 
   async generateTaskAnalyticsReport(userId: number, taskId: number) {
+    // 统计与报告共用同一次读取的 task 对象，保证满分与题目口径一致
     const task = await this.taskEntity(userId, taskId);
-    const stats = await this.taskAnalytics(userId, taskId);
+    const stats = await this.computeTaskAnalytics(userId, task);
     if (stats.total === 0) {
       throw new BadRequestException('该题还没有符合当前满分的已完成评分记录，请先批改后再生成考情分析报告');
     }
@@ -581,7 +594,6 @@ export class JudgeService {
         passRate: stats.passRate,
         lowRate: stats.lowRate,
         distribution: stats.distribution,
-        topReasons: stats.topReasons,
       },
       profile,
     );

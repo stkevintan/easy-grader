@@ -225,7 +225,11 @@ function RubricEditor({ task }: { task: TaskInfo }) {
 
   const clear = useMutation({
     mutationFn: () => api<TaskInfo>('DELETE', `/api/tasks/${task.taskId}/rubric`),
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      setPoints([{ id: 'p1', label: '要点1', text: '', examples: '', score: task.scoreStep || 1, allowPartial: false }]);
+      setRule({ kind: 'sum' });
+      setFromRef(false);
+      if (updated.rubricBasis) setBasis(updated.rubricBasis);
       setSavedMsg('已清除要点列表，恢复普通评分模式');
       qc.invalidateQueries({ queryKey: ['tasks'] });
       qc.invalidateQueries({ queryKey: ['task', task.taskId] });
@@ -313,6 +317,7 @@ function RubricEditor({ task }: { task: TaskInfo }) {
             </div>
             <div className="flex items-center gap-1.5 md:col-span-2">
               <Input
+                aria-label={`要点 ${idx + 1} 分值`}
                 type="number"
                 step={task.scoreStep || 0.5}
                 min={task.scoreStep || 0.5}
