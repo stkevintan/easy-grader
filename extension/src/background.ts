@@ -300,8 +300,28 @@ async function handle(req: BgRequest, sender: Sender): Promise<unknown> {
       });
     case 'task.lookup':
       return api('GET', `/api/tasks/lookup?${qs({ platformHost: req.platformHost, exam: req.exam, q_index: req.q_index })}`);
+    case 'task.list':
+      return api('GET', '/api/tasks');
     case 'task.upsert':
       return api('PUT', '/api/tasks', req.task);
+    case 'assist.ocr':
+      return api('POST', '/api/assist/ocr', { image: req.image }, 90_000);
+    case 'assist.optimizeRubric':
+      return api('POST', '/api/assist/optimize-rubric', {
+        subject: req.subject,
+        ...(req.questionType ? { questionType: req.questionType } : {}),
+        ...(req.maxScore !== undefined ? { maxScore: req.maxScore } : {}),
+        ...(req.title ? { title: req.title } : {}),
+        ...(req.reference ? { reference: req.reference } : {}),
+        rubric: req.rubric,
+      }, 90_000);
+    case 'assist.checkContent':
+      return api('POST', '/api/assist/check-content', {
+        subject: req.subject,
+        ...(req.questionType ? { questionType: req.questionType } : {}),
+        fieldName: req.fieldName,
+        content: req.content,
+      }, 45_000);
     case 'judge.run':
       // 服务端单次模型超时 60s、默认最多重试 2 次，这里要留够 3 次尝试的时间
       return api('POST', '/api/judge', {

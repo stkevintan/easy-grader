@@ -607,6 +607,100 @@ export class ModelService implements OnModuleInit {
     return { text, response };
   }
 
+  /** 识图输入：把题干/参考答案/评分细则图片识别为纯文本 */
+  async ocrDocumentImage(imageDataUrl: string, profile = 'default'): Promise<{ text: string }> {
+    const m = this.modelFor(profile);
+    if (!this.isUsable(m)) {
+      if (profile !== 'default' && m !== this.profiles.config('default')) {
+        throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      }
+      return { text: '（mock 模式：未配置模型 API Key，无法识别图片文字）' };
+    }
+    const prompt = [
+      '请准确提取图片中的全部文字内容（可能是试卷题干、参考答案或评分细则）。',
+      '要求：',
+      '1. 忠实还原原文、序号、分值标注和换行结构；数学公式尽量用清晰可读的文本或常见符号表示。',
+      '2. 忽略无关水印、页码和装饰边框。',
+      '3. 直接输出提取后的纯文本，不要添加任何开场白、解释或 Markdown 代码块包裹。',
+    ].join('\n');
+    const r = await this.withRetry('识图输入', () =>
+      this.requestCompletion(m, imageDataUrl, prompt, m.ocrReasoningEffort),
+    );
+    return { text: r.text.trim().slice(0, 8000) };
+  }
+
+  /** AI 智能优化评分细则：整理为结构清晰、得分点明确且与满分一致的标准 */
+  async optimizeRubric(
+    input: {
+      subject: string;
+      questionType?: string;
+      maxScore?: number;
+      title?: string;
+      reference?: string;
+      rubric: string;
+    },
+    profile = 'default',
+  ): Promise<{ optimized: string }> {
+    const m = this.modelFor(profile);
+    if (!this.isUsable(m)) {
+      if (profile !== 'default' && m !== this.profiles.config('default')) {
+        throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      }
+      return {
+        optimized: `【优化示例（mock 模式）】\n1. 要点完整准确：按参考答案核心要点逐条给分（共 ${input.maxScore ?? 10} 分）。\n2. 原始细则：\n${input.rubric.trim()}`,
+      };
+    }
+    const parts = [
+      `你是一名资深的${input.subject}命题与阅卷专家。请帮老师优化下面这道题的评分细则，使其更适合 AI 与人工阅卷精准执行。`,
+      input.questionType ? `题型：${input.questionType}` : '',
+      input.maxScore ? `满分：${input.maxScore} 分（各得分点分值之和必须等于满分）` : '',
+      input.title?.trim() ? `【题干】\n${input.title.trim()}` : '',
+      input.reference?.trim() ? `【参考答案】\n${input.reference.trim()}` : '',
+      `【老师原版评分细则】\n${input.rubric.trim()}`,
+      [
+        '优化要求：',
+        '1. 保留老师的原有评分意图和核心采分点，不擅自增删关键知识点。',
+        '2. 拆分为编号清晰的得分点，每条写明「要点 + 分值 + 给分/扣分边界（如答出同义表述或典型事例如何给分）」。',
+        '3. 语气简练、可直接作为最终评分细则使用，不要输出开场白、总结或 Markdown 代码块包裹。',
+      ].join('\n'),
+    ].filter(Boolean);
+    const r = await this.withRetry('优化评分细则', () =>
+      this.requestCompletion(m, undefined, parts.join('\n\n'), m.ocrReasoningEffort),
+    );
+    return { optimized: r.text.trim().slice(0, 8000) };
+  }
+
+  /** 提交前 AI 内容核查：判断字段填写是否符合该学科与题型要求 */
+  async checkQuestionContent(
+    input: { subject: string; questionType?: string; fieldName: string; content: string },
+    profile = 'default',
+  ): Promise<{ ok: boolean; reason: string; suggestion?: string }> {
+    const m = this.modelFor(profile);
+    if (!this.isUsable(m)) {
+      return { ok: true, reason: '' };
+    }
+    const prompt = [
+      `你是一名阅卷配置审核助手。请检查老师在「${input.subject}${input.questionType ? ` · ${input.questionType}` : ''}」的【${input.fieldName}】中填写的内容是否合理可用。`,
+      `【填写内容】\n${input.content.trim()}`,
+      '判断标准：',
+      '- 只有当内容明显答非所问、与字段用途严重不符（例如把题干/学生姓名填进评分细则、纯乱码、只有寥寥几个无意义字符、缺少任何可执行的评分依据）时才判 ok=false。',
+      '- 正常的简明评分要点、分档标准、参考答案都应判 ok=true，避免过度挑剔。',
+      '只输出 JSON：{"ok": true/false, "reason": "不合规时的简短原因，合规留空", "suggestion": "可选改进建议"}',
+    ].join('\n\n');
+    const r = await this.withRetry('内容核查', () =>
+      this.requestCompletion(m, undefined, prompt, m.ocrReasoningEffort),
+    );
+    try {
+      const j = extractJson(r.text);
+      const ok = j.ok !== false;
+      const reason = typeof j.reason === 'string' ? j.reason.trim().slice(0, 300) : '';
+      const suggestion = typeof j.suggestion === 'string' ? j.suggestion.trim().slice(0, 300) : undefined;
+      return { ok, reason, ...(suggestion ? { suggestion } : {}) };
+    } catch {
+      return { ok: true, reason: '' };
+    }
+  }
+
   /** 由图片哈希决定的伪随机分数，同一张图结果稳定 */
   private async mock(task: GradingTask, sha256: string): Promise<ModelVerdict> {
     await new Promise((r) => setTimeout(r, 300));

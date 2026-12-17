@@ -484,3 +484,106 @@ test('阅卷数量输入非法值时清除旧目标并阻止启动全自动', as
   await flush();
   assert.equal(p.controller.isAuto.value, false);
 });
+
+const taskWithRubric = {
+  ...task,
+  question: { type: '阅读理解', content: { score: 6, command: '答出思念外婆得2分' } },
+  majorInput: { key: 'command', name: '评分细则', content: '答出思念外婆得2分' },
+};
+
+test('题目设置：AI 智能优化双栏对比并采用优化版本', async () => {
+  const { p, flush, click, app } = await setup({
+    handlers: {
+      'assist.optimizeRubric': () => ({ ok: true, data: { optimized: '1. 要点A：3分\n2. 要点B：3分' } }),
+    },
+  });
+  p.controller.openTaskForm(taskWithRubric);
+  await flush();
+  click('智能优化');
+  await flush();
+  assert.match(app.textContent, /智能优化对比/);
+  assert.match(app.textContent, /你的原版细则/);
+  assert.match(app.textContent, /AI 优化版本/);
+  click('采用 AI 优化版本');
+  await flush();
+  assert.equal(app.querySelector('#eg-rubric').value, '1. 要点A：3分\n2. 要点B：3分');
+});
+
+test('题目设置：提交前 AI 内容核查不合规时弹窗提醒并支持返回修改或仍要提交', async () => {
+  const { p, flush, click, app, sent } = await setup({
+    handlers: {
+      'assist.checkContent': () => ({ ok: true, data: { ok: false, reason: '缺少分值分配说明', suggestion: '请写明每条要点分值' } }),
+      'task.upsert': () => ({ ok: true, data: taskWithRubric }),
+    },
+  });
+  p.controller.openTaskForm(taskWithRubric);
+  await flush();
+  click('保存并开始');
+  await flush();
+  assert.match(app.textContent, /内容核查提醒/);
+  assert.match(app.textContent, /缺少分值分配说明/);
+  assert.equal(sent.filter((x) => x.cmd === 'task.upsert').length, 0);
+
+  click('仍要提交');
+  await flush();
+  assert.equal(sent.filter((x) => x.cmd === 'task.upsert').length, 1);
+  assert.equal(p.store.state.value.view, 'ready');
+});
+
+test('题目设置：历史细则抽屉一键填入并在已有内容时提示确认覆盖', async () => {
+  const { p, flush, click, app } = await setup({
+    handlers: {
+      'task.list': () => ({
+        ok: true,
+        data: [
+          {
+            ...taskWithRubric,
+            taskId: 99,
+            exam: { exam: '一模', subject: '语文', q_index: '12' },
+            question: { type: '阅读理解', content: { score: 6, command: '历史细则内容：答出主旨得6分' } },
+            majorInput: { key: 'command', name: '评分细则', content: '历史细则内容：答出主旨得6分' },
+          },
+        ],
+      }),
+    },
+  });
+  p.controller.openTaskForm(taskWithRubric);
+  await flush();
+  click('历史细则');
+  await flush();
+  assert.match(app.textContent, /历史细则内容/);
+  click('一键填入');
+  await flush();
+  // 原字段已有内容，应弹出覆盖确认
+  assert.match(app.textContent, /已有内容，是否覆盖/);
+  click('确认覆盖');
+  await flush();
+  assert.equal(app.querySelector('#eg-rubric').value, '历史细则内容：答出主旨得6分');
+});
+
+test('题目设置：语文/英语作文专属字数规则配置器校验与序列化', async () => {
+  const { p, flush, click, app, sent } = await setup({
+    handlers: {
+      'assist.checkContent': () => ({ ok: true, data: { ok: true, reason: '' } }),
+      'task.upsert': () => ({ ok: true, data: taskWithRubric }),
+    },
+  });
+  p.controller.openTaskForm(taskWithRubric);
+  await flush();
+  click('语文作文');
+  await flush();
+  assert.match(app.textContent, /启用语文作文字数与残篇规则/);
+  const cb = app.querySelector('input[type="checkbox"]');
+  const EventCtor = app.ownerDocument.defaultView.Event;
+  cb.checked = true;
+  cb.dispatchEvent(new EventCtor('change', { bubbles: true }));
+  await flush();
+  assert.match(app.textContent, /残篇字数区间分级/);
+
+  click('保存并开始');
+  await flush();
+  const upsert = sent.find((x) => x.cmd === 'task.upsert');
+  assert.ok(upsert);
+  assert.match(upsert.task.question.extra, /\[语文作文字数规则\]/);
+  assert.match(upsert.task.question.extra, /标准字数: 800/);
+});

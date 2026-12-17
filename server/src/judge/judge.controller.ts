@@ -17,7 +17,17 @@ import type { Request } from 'express';
 import { CLIENT_VERSION_HEADER, FlagService } from '../flags/flag.service';
 import { ThrottleBucket } from '../common/throttler.guard';
 import { AuthUser, CurrentUser } from '../common/auth.guard';
-import { ConfirmDto, FindTaskQuery, JudgeDto, ListQuery, SUBJECTS, UpsertTaskDto } from './judge.dto';
+import {
+  AssistCheckContentDto,
+  AssistOcrDto,
+  AssistOptimizeRubricDto,
+  ConfirmDto,
+  FindTaskQuery,
+  JudgeDto,
+  ListQuery,
+  SUBJECTS,
+  UpsertTaskDto,
+} from './judge.dto';
 import { JudgeService } from './judge.service';
 
 
@@ -86,6 +96,27 @@ export class JudgeController {
     const detail = await this.judge.recordDetail(u.id, gradingId);
     if (!detail) throw new NotFoundException('评分记录不存在');
     return detail;
+  }
+
+  @ThrottleBucket('judge')
+  @HttpCode(200)
+  @Post('assist/ocr')
+  assistOcr(@CurrentUser() u: AuthUser, @Body() dto: AssistOcrDto) {
+    return this.judge.assistOcr(u.id, dto.image);
+  }
+
+  @ThrottleBucket('judge')
+  @HttpCode(200)
+  @Post('assist/optimize-rubric')
+  assistOptimizeRubric(@CurrentUser() u: AuthUser, @Body() dto: AssistOptimizeRubricDto) {
+    return this.judge.assistOptimizeRubric(u.id, dto);
+  }
+
+  @ThrottleBucket('judge')
+  @HttpCode(200)
+  @Post('assist/check-content')
+  assistCheckContent(@CurrentUser() u: AuthUser, @Body() dto: AssistCheckContentDto) {
+    return this.judge.assistCheckContent(u.id, dto);
   }
 
   /** 控制台首页用：个人近 N 天的评分量和总体偏差 */

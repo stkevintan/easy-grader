@@ -158,7 +158,25 @@ export type BgRequest =
   | { cmd: 'adapter.resolve'; host: string; path: string }
   | { cmd: 'adapter.save'; name: string; hostPattern: string; pathPattern: string; config: AdapterConfig }
   | { cmd: 'task.lookup'; platformHost: string; exam: string; q_index: string }
+  | { cmd: 'task.list' }
   | { cmd: 'task.upsert'; task: TaskInput }
+  | { cmd: 'assist.ocr'; image: string }
+  | {
+      cmd: 'assist.optimizeRubric';
+      subject: string;
+      questionType?: string;
+      maxScore?: number;
+      title?: string;
+      reference?: string;
+      rubric: string;
+    }
+  | {
+      cmd: 'assist.checkContent';
+      subject: string;
+      questionType?: string;
+      fieldName: string;
+      content: string;
+    }
   | { cmd: 'judge.run'; taskId: number; image: string; force?: boolean; keywords?: string }
   | { cmd: 'record.confirm'; gradingId: string; modifiedScore: number; isAuto: boolean }
   | { cmd: 'image.fetch'; url: string }

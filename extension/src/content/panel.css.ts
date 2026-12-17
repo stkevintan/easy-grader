@@ -106,4 +106,32 @@ button.link { border: 0; background: none; padding: 0; color: #2563eb; font: inh
   background: #1e293b; color: #fff; font: 12px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   box-shadow: 0 6px 20px rgba(15,23,42,.28); cursor: pointer; }
 .compact-pill:hover { background: #0f172a; }
+.field-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+.field-head label { margin: 0; }
+.field-label-wrap { display: flex; align-items: center; gap: 4px; }
+.field-actions { display: flex; align-items: center; gap: 8px; }
+.help-q { width: 16px; height: 16px; border-radius: 999px; border: 1px solid #93c5fd; background: #eff6ff;
+  color: #2563eb; font-size: 11px; line-height: 14px; padding: 0; cursor: pointer; font-weight: 700; }
+.help-q:hover { background: #dbeafe; }
+.help-tip { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; }
+.help-pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 inherit; color: #334155; }
+textarea.drag-over { border-color: #2563eb; background: #eff6ff; outline: 2px dashed #60a5fa; }
+.preset-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.chip { padding: 2px 7px; font-size: 11px; border-radius: 999px; border: 1px solid #cbd5e1;
+  background: #fff; color: #475569; cursor: pointer; }
+.chip:hover { background: #f1f5f9; }
+.chip.on { background: #2563eb; border-color: #2563eb; color: #fff; }
+.subcard { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; margin: 8px 0; }
+.essay-body { margin-top: 6px; }
+.tier-row { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+.tier-row input[type=number] { width: 58px; flex: none; padding: 4px 5px; }
+.tier-row input[type=text] { flex: 1; min-width: 0; padding: 4px 6px; }
+.diff-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 6px 0; }
+.diff-cols textarea { min-height: 110px; }
+.history-drawer input { margin: 6px 0; }
+.history-list { list-style: none; padding: 0; margin: 4px 0 0; max-height: 180px; overflow-y: auto; }
+.history-item { padding: 6px 0; border-top: 1px solid #e2e8f0; }
+.history-item:first-child { border-top: 0; }
+.history-meta { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
+.history-preview { margin: 2px 0; font-size: 11px; }
 `;

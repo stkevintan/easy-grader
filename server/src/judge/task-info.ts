@@ -4,7 +4,7 @@ import type { GradingTask, JudgeRecord } from '../entities';
 import { SUBJECTS, type UpsertTaskDto } from './judge.dto';
 
 /**
- * 对齐咖喱阅卷的任务结构：
+ * 阅卷任务结构：
  *
  *   taskInfo = { taskId, judgeId, exam, question, majorInput }
  *
@@ -43,7 +43,7 @@ export interface TaskInfo {
   majorInput: MajorInput;
 }
 
-/** 评分结果；字段名与咖喱阅卷的 judge / submitScore 对齐 */
+/** 评分结果 */
 export interface GradingInfo {
   gradingId: string;
   taskId: number;

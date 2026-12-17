@@ -88,3 +88,26 @@ export class ListQuery {
   @IsOptional() @Type(() => Number) @IsInt() userId?: number;
   @IsOptional() @IsString() @Length(0, 100) q?: string;
 }
+
+export class AssistOcrDto {
+  /** data:image/(png|jpeg|webp);base64,... */
+  @IsString()
+  @Matches(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/, { message: 'image 必须是 png/jpeg/webp 的 data URL' })
+  image!: string;
+}
+
+export class AssistOptimizeRubricDto {
+  @IsIn(SUBJECTS) subject!: string;
+  @IsOptional() @IsString() @MaxLength(50) questionType?: string;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(0.5) @Max(200) maxScore?: number;
+  @IsOptional() @IsString() @MaxLength(8000) title?: string;
+  @IsOptional() @IsString() @MaxLength(8000) reference?: string;
+  @IsString() @Length(1, 8000) rubric!: string;
+}
+
+export class AssistCheckContentDto {
+  @IsIn(SUBJECTS) subject!: string;
+  @IsOptional() @IsString() @MaxLength(50) questionType?: string;
+  @IsString() @Length(1, 50) fieldName!: string;
+  @IsString() @Length(1, 8000) content!: string;
+}
