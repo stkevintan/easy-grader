@@ -5,6 +5,19 @@
  * 只有保存成功后（`commit(task)`）才把 baseline 替换为服务端返回值。
  */
 import type { MajorInput, QuestionContent, QuestionInfo, TaskInfo, TaskInput } from '../../../shared/protocol';
+import {
+  type ChineseEssayRule,
+  type EnglishEssayRule,
+  formatChineseEssayRule,
+  formatEnglishEssayRule,
+  isChineseEssay,
+  isEnglishEssay,
+  mergeEssayRuleIntoExtra,
+  parseChineseEssayRule,
+  parseEnglishEssayRule,
+  validateChineseEssayRule,
+  validateEnglishEssayRule,
+} from './essay-rules';
 
 export interface TaskFormValues {
   exam: string;
@@ -27,13 +40,18 @@ export class TaskForm {
   /** 服务端最后返回的任务，作为合并基准 */
   private baseline: TaskInfo | null;
   values: TaskFormValues;
+  cnEssay: ChineseEssayRule;
+  enEssay: EnglishEssayRule;
   errors: TaskFormErrors = {};
   submitError: string | null = null;
 
   constructor(task: TaskInfo | null, fromPage: { examTitle: string; questionNo: string; maxScore: number | null }) {
     this.baseline = task;
     const content = task?.question.content ?? {};
-    const majorKey = task?.majorInput.key ?? 'command';
+    const majorKey = task?.majorInput?.key ?? 'command';
+    const extra = task?.question.extra ?? '';
+    this.cnEssay = parseChineseEssayRule(extra);
+    this.enEssay = parseEnglishEssayRule(extra);
     this.values = {
       exam:         task?.exam.exam         ?? fromPage.examTitle,
       q_index:      task?.exam.q_index      ?? fromPage.questionNo,
@@ -44,7 +62,7 @@ export class TaskForm {
       title:        String(content.title    ?? ''),
       reference:    String(content.reference ?? ''),
       // 评分依据初始化：先用 majorKey 指向的字段，再回退到 majorInput.content / command
-      rubric:       String(content[majorKey] ?? task?.majorInput.content ?? content.command ?? ''),
+      rubric:       String(content[majorKey] ?? task?.majorInput?.content ?? content.command ?? ''),
     };
   }
 
@@ -78,6 +96,13 @@ export class TaskForm {
     if (!this.values.reference.trim() && !this.values.rubric.trim() && !preservedCommand) {
       e.rubric = '参考答案和评分细则至少填一项';
     }
+    if (isChineseEssay(this.values.subject, this.values.questionType)) {
+      const err = validateChineseEssayRule(this.cnEssay);
+      if (err) e.essay = err;
+    } else if (isEnglishEssay(this.values.subject, this.values.questionType)) {
+      const err = validateEnglishEssayRule(this.enEssay);
+      if (err) e.essay = err;
+    }
     this.errors = e;
     return Object.keys(e).length === 0;
   }
@@ -100,10 +125,18 @@ export class TaskForm {
       ...(majorKey === 'command' ? { command: this.values.rubric.trim() } : {}),
     };
 
+    let ruleBlock = '';
+    if (isChineseEssay(this.values.subject, this.values.questionType)) {
+      ruleBlock = formatChineseEssayRule(this.cnEssay);
+    } else if (isEnglishEssay(this.values.subject, this.values.questionType)) {
+      ruleBlock = formatEnglishEssayRule(this.enEssay);
+    }
+    const mergedExtra = mergeEssayRuleIntoExtra(prev?.question.extra ?? '', ruleBlock);
+
     const question: QuestionInfo = {
       type: this.values.questionType.trim(),
       content,
-      ...(prev?.question.extra ? { extra: prev.question.extra } : {}),
+      ...(mergedExtra ? { extra: mergedExtra } : {}),
     };
 
     return {
@@ -126,6 +159,9 @@ export class TaskForm {
   /** 保存成功后更新 baseline */
   commit(task: TaskInfo) {
     this.baseline = task;
+    const extra = task.question.extra ?? '';
+    this.cnEssay = parseChineseEssayRule(extra);
+    this.enEssay = parseEnglishEssayRule(extra);
     this.errors = {};
     this.submitError = null;
   }

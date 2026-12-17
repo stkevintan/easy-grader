@@ -293,6 +293,38 @@ export class JudgeService {
     };
   }
 
+  /** 识图输入：提取题干/参考答案/评分细则图片文字（不扣阅卷次数） */
+  async assistOcr(userId: number, image: string): Promise<{ text: string }> {
+    this.decodeImage(image);
+    const profile = await this.flags.get<string>('model_profile', userId);
+    return this.model.ocrDocumentImage(image, profile);
+  }
+
+  /** AI 智能优化评分细则（不扣阅卷次数） */
+  async assistOptimizeRubric(
+    userId: number,
+    input: {
+      subject: string;
+      questionType?: string;
+      maxScore?: number;
+      title?: string;
+      reference?: string;
+      rubric: string;
+    },
+  ): Promise<{ optimized: string }> {
+    const profile = await this.flags.get<string>('model_profile', userId);
+    return this.model.optimizeRubric(input, profile);
+  }
+
+  /** 提交前 AI 内容核查（不扣阅卷次数） */
+  async assistCheckContent(
+    userId: number,
+    input: { subject: string; questionType?: string; fieldName: string; content: string },
+  ): Promise<{ ok: boolean; reason: string; suggestion?: string }> {
+    const profile = await this.flags.get<string>('model_profile', userId);
+    return this.model.checkQuestionContent(input, profile);
+  }
+
   /** 个人用量：近 days 天每天的评分量、失败数，以及总体的平均偏差和自动提交比例 */
   async myStats(userId: number, days = 30) {
     const span = Math.min(Math.max(Math.floor(days) || 30, 1), 180);
