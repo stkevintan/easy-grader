@@ -44,6 +44,8 @@ export interface AdapterConfig {
   nextTimeoutMs: number;
   /** 给分后等待多少毫秒再提交 */
   submitDelayMs: number;
+  /** 平台前置温馨提示（如开启全屏、步长=1、关闭自动提交等），可选 */
+  tips?: string[];
 }
 
 const isStrArr = (v: unknown): v is string[] =>
@@ -84,6 +86,14 @@ export function validateAdapterConfig(v: unknown): string | null {
     return 'nextTimeoutMs 需在 500-60000 之间';
   if (!Number.isFinite(c.submitDelayMs) || c.submitDelayMs < 0 || c.submitDelayMs > 10000)
     return 'submitDelayMs 需在 0-10000 之间';
+  if (
+    c.tips !== undefined &&
+    (!Array.isArray(c.tips) ||
+      c.tips.length > 10 ||
+      !c.tips.every((s) => typeof s === 'string' && s.trim().length > 0 && s.length <= 200))
+  ) {
+    return 'tips 需为最多 10 条非空提示（每条不超过 200 字）';
+  }
   if (JSON.stringify(c).length > 20000) return 'config 过大';
   return null;
 }

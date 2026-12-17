@@ -617,3 +617,52 @@ test('答卷图像设置：持久化裁剪框、横向拼接、字迹增强与�
   assert.equal(savedOpt.enhance, true);
   assert.deepEqual({ ...savedOpt.crop }, { x: 0.1, y: 0.2, w: 0.5, h: 0.4 });
 });
+
+test('适配向导：沿用上次引导配置、最近历史标题一键回填与平台前置提示在就绪页展示', async () => {
+  const savedDraft = {
+    version: 1,
+    pics: { selectors: ['.paper-img'], type: 'img', multiple: false },
+    scoreMode: 'input',
+    scoreInput: { selectors: ['#score'] },
+    scoreButtons: { selectors: [], clickType: 'click' },
+    submit: { selectors: ['#submit'], clickType: 'click' },
+    confirm: { selectors: [] },
+    examTitle: { selectors: [], fixed: '高三模拟语文' },
+    questionNo: { selectors: [], fixed: '19' },
+    nextTimeoutMs: 8000,
+    submitDelayMs: 300,
+    tips: ['建议将平台给分步长设为 1（或与题目设置中的步长保持一致）'],
+  };
+  const { p, flush, click, app } = await setup();
+  p.store.settings.value = {
+    serverUrl: 'http://127.0.0.1:3000',
+    autoMinConfidence: 0.7,
+    autoIntervalMs: 2500,
+    recentExamTitles: ['高二期中语文'],
+    recentQuestionNos: ['17'],
+    lastAdaptDraft: savedDraft,
+  };
+  p.store.preset.value = null;
+  p.controller.startAdapt();
+  await flush();
+  assert.match(app.textContent, /沿用上次引导配置/);
+  click('沿用上次引导配置');
+  await flush();
+  assert.equal(app.querySelector('#eg-exam-fixed').value, '高三模拟语文');
+
+  click('高二期中语文');
+  click('17');
+  await flush();
+  assert.equal(app.querySelector('#eg-exam-fixed').value, '高二期中语文');
+  assert.equal(app.querySelector('#eg-q-fixed').value, '17');
+
+  // 平台前置提示在就绪页展示并可点「知道了」收起
+  p.store.preset.value = { id: 1, name: '测试平台', hostPattern: 'localhost', pathPattern: '', config: savedDraft };
+  p.store.state.value = { view: 'ready', task: taskWithRubric };
+  await flush();
+  assert.match(app.textContent, /阅卷前温馨提示/);
+  assert.match(app.textContent, /步长设为 1/);
+  click('知道了');
+  await flush();
+  assert.doesNotMatch(app.textContent, /阅卷前温馨提示/);
+});

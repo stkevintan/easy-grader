@@ -38,6 +38,12 @@ export interface Settings {
   autoEnterTasks?: string[];
   /** 按任务键（platformHost::exam::q_index）持久化的答卷裁剪、拼接方向、字迹增强与给分框索引 */
   taskImageOpts?: Record<string, TaskImageOptions>;
+  /** 最近使用过的考试名称（适配向导快捷回填） */
+  recentExamTitles?: string[];
+  /** 最近使用过的题号（适配向导快捷回填） */
+  recentQuestionNos?: string[];
+  /** 上一次保存的平台适配草稿（新页面可一键沿用） */
+  lastAdaptDraft?: AdapterConfig;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

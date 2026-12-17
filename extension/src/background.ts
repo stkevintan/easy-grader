@@ -7,6 +7,7 @@
  */
 import type { BgRequest, BgResponse, ClientFlags, FlagsResult, PublicUser, Settings } from './shared/protocol';
 import { DEFAULT_SETTINGS, SAFE_FLAGS, safeConsolePath } from './shared/protocol';
+import { validateAdapterConfig } from './shared/adapter-config';
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -285,6 +286,15 @@ async function handle(req: BgRequest, sender: Sender): Promise<unknown> {
       if (next.taskImageOpts && typeof next.taskImageOpts === 'object') {
         const entries = Object.entries(next.taskImageOpts).slice(-100);
         next.taskImageOpts = Object.fromEntries(entries);
+      }
+      if (Array.isArray(next.recentExamTitles)) {
+        next.recentExamTitles = [...new Set(next.recentExamTitles.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim()))].slice(0, 10);
+      }
+      if (Array.isArray(next.recentQuestionNos)) {
+        next.recentQuestionNos = [...new Set(next.recentQuestionNos.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim()))].slice(0, 10);
+      }
+      if (next.lastAdaptDraft !== undefined && validateAdapterConfig(next.lastAdaptDraft) !== null) {
+        delete next.lastAdaptDraft;
       }
       await store.set({ settings: next });
       return settings();

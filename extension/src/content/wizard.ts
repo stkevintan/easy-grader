@@ -3,9 +3,18 @@
  * 生成 AdapterConfig。每一步都可以跳过（考试名/题号可手填）。
  */
 import type { AdapterConfig, PicType } from '../shared/adapter-config';
+import { fingerprintParts, readScore, setScore, submit, typeScore, verifyScore, waitForNext } from './adapter';
 import { backgroundUrl } from './capture';
-import { groupSelector, readText, uniqueSelector } from './dom';
+import { groupSelector, isVisible, queryAll, readText, uniqueSelector } from './dom';
 import { closestWhere, observeInput, pickElement } from './picker';
+
+export const COMMON_PLATFORM_TIPS: readonly string[] = [
+  '建议开启全屏或放大答卷视图，避免字迹过小影响识别',
+  '如平台有「给分后自动提交」开关，建议先关闭以便人工核对',
+  '若平台对 0 分有二次确认弹窗，请先检查或提前适配确认按钮',
+  '建议将平台给分步长设为 1（或与题目设置中的步长保持一致）',
+  '打分板/键盘双模式平台建议优先切到键盘输入框模式，更稳定',
+];
 
 export type WizardStep =
   | { kind: 'info'; text: string }
@@ -69,17 +78,41 @@ export async function pickPics(cfg: AdapterConfig, asRegion: boolean): Promise<s
   return many > 1 ? `已选择答卷（${type}，检测到 ${many} 张，会自动拼接）` : `已选择答卷（${type}）`;
 }
 
-/** 第 2 步（输入框模式）：让用户在平台分数框里真实输入一次 */
-export async function pickScoreInput(cfg: AdapterConfig): Promise<string | null> {
+/** 第 2 步（输入框模式）：让用户在平台分数框里真实输入一次；append=true 时用于一页多题分步追加给分框 */
+export async function pickScoreInput(cfg: AdapterConfig, append = false): Promise<string | null> {
   const el = await observeInput();
   if (!el) return null;
+  const sel = uniqueSelector(el);
   cfg.scoreMode = 'input';
-  cfg.scoreInput.selectors = [uniqueSelector(el)];
   cfg.scoreButtons.selectors = [];
-  return `已记录分数输入框：${cfg.scoreInput.selectors[0]}`;
+  if (append && cfg.scoreInput.selectors.length > 0) {
+    if (cfg.scoreInput.selectors.includes(sel)) {
+      return `该给分框已记录过（当前共 ${cfg.scoreInput.selectors.length} 个给分框）`;
+    }
+    cfg.scoreInput.selectors = [...cfg.scoreInput.selectors, sel];
+    return `已追加第 ${cfg.scoreInput.selectors.length} 个给分框：${sel}`;
+  }
+  cfg.scoreInput.selectors = [sel];
+  return `已记录分数输入框：${sel}`;
 }
 
-/** 第 2 步（打分板模式）：点任意一个分数按钮，生成能命中整组按钮的选择器 */
+/** 校验打分板按钮组：提取可见分值并检测重复或数量不足 */
+export function inspectScoreButtons(selector: string): { count: number; labels: string[]; duplicates: string[] } {
+  const els = queryAll([selector]).filter(isVisible);
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const b of els) {
+    const t = readText(b).replace(/\s/g, '');
+    if (!t) continue;
+    if (seen.has(t)) duplicates.add(t);
+    else seen.add(t);
+    labels.push(t);
+  }
+  return { count: els.length, labels, duplicates: [...duplicates] };
+}
+
+/** 第 2 步（打分板模式）：点任意一个分数按钮，生成能命中整组按钮的选择器并校验重复/数量 */
 export async function pickScoreButtons(cfg: AdapterConfig): Promise<string | null> {
   const el = await pickElement({
     hint: '点击打分板上的任意一个分数按钮（不会真的给分）',
@@ -88,11 +121,65 @@ export async function pickScoreButtons(cfg: AdapterConfig): Promise<string | nul
   });
   if (!el) return null;
   const sel = groupSelector(el);
-  const count = document.querySelectorAll(sel).length;
+  const info = inspectScoreButtons(sel);
   cfg.scoreMode = 'buttons';
   cfg.scoreButtons.selectors = [sel];
   cfg.scoreInput.selectors = [];
-  return `已记录打分板（${count} 个按钮）`;
+  const preview = info.labels.slice(0, 12).join(', ') + (info.labels.length > 12 ? '…' : '');
+  const warns: string[] = [];
+  if (info.count < 2) warns.push('仅命中 1 个按钮，可能未识别整组');
+  if (info.duplicates.length > 0) warns.push(`存在重复分值：${info.duplicates.join(', ')}`);
+  return `已记录打分板（${info.count} 个按钮${preview ? `：${preview}` : ''}）${warns.length ? `；注意：${warns.join('；')}` : ''}`;
+}
+
+/**
+ * 最终真实给分与跳转测试：在当前页面执行一次真实写分、校验、提交并观察答卷是否切换到下一份。
+ * 返回每一步结果明细，方便适配向导确认整条链路打通。
+ */
+export async function testScoreAndJump(
+  cfg: AdapterConfig,
+  score: number,
+  maxScore = 10,
+  waitMs = 4000,
+): Promise<{ ok: boolean; steps: string[] }> {
+  const steps: string[] = [];
+  const before = fingerprintParts(cfg);
+  const boxIndex = cfg.scoreMode === 'input' && queryAll(cfg.scoreInput.selectors).filter(isVisible).length > 1 ? 0 : undefined;
+
+  setScore(cfg, score, maxScore, { boxIndex });
+  steps.push(`1. 已尝试写入测试分 ${score}`);
+
+  if (cfg.scoreMode === 'input') {
+    const ok1 = await verifyScore(cfg, score, 800, boxIndex);
+    if (ok1) {
+      steps.push('2. 分数框读回一致');
+    } else {
+      await typeScore(cfg, score, boxIndex);
+      const ok2 = await verifyScore(cfg, score, 1200, boxIndex);
+      if (!ok2) {
+        steps.push(`2. 分数框读回不一致（当前显示「${readScore(cfg, boxIndex) ?? '空'}」）`);
+        return { ok: false, steps };
+      }
+      steps.push('2. 键盘输入重试后分数框读回一致');
+    }
+  } else {
+    steps.push('2. 打分板按钮已点击');
+  }
+
+  if (cfg.submit.selectors.length > 0) {
+    await submit(cfg);
+    steps.push('3. 已点击提交按钮');
+  } else {
+    steps.push('3. 未配置提交按钮（按平台给分后自动提交等待翻页）');
+  }
+
+  const moved = await waitForNext({ ...cfg, nextTimeoutMs: waitMs }, before);
+  if (moved) {
+    steps.push('4. 检测到答卷已切换到下一份，适配链路全部通畅！');
+    return { ok: true, steps };
+  }
+  steps.push('4. 等待答卷切换超时（若本页是最后一份或需手动确认弹窗，请结合页面实际情况核对）');
+  return { ok: false, steps };
 }
 
 /** 第 3 步：提交按钮（可跳过：平台给分后自动提交） */

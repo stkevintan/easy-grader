@@ -1,8 +1,9 @@
 /** 就绪视图：已有任务，等待评分（或全自动两份之间的间隔） */
 import { h } from 'preact';
+import { useSignal } from '@preact/signals';
 import type { TaskInfo } from '../../../shared/protocol';
 import { isAuto, judgeOnce, openConsole, openCropPreview, openTaskForm, pauseAuto, refreshBoxCount, resumeAuto, setMode, setTargetCount, updateTaskImageOpts } from '../controller';
-import { batchCount, committing, compactMode, detectedBoxCount, mode, ocrKeywords, sessionCount, targetCount, targetCountError, targetCountInput, taskImageOpts, user } from '../store';
+import { batchCount, committing, compactMode, detectedBoxCount, mode, ocrKeywords, preset, sessionCount, targetCount, targetCountError, targetCountInput, taskImageOpts, user } from '../store';
 
 const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(1);
 
@@ -11,6 +12,7 @@ interface Props {
 }
 
 export function ReadyView({ task }: Props) {
+  const tipsDismissed = useSignal(false);
   const running = isAuto.value;
   const m = mode.value;
   const target = targetCount.value;
@@ -18,9 +20,21 @@ export function ReadyView({ task }: Props) {
   const remaining = target !== null ? Math.max(0, target - done) : null;
   const credits = user.value?.credits;
   const insufficient = remaining !== null && credits !== undefined && remaining > credits;
+  const platformTips = preset.value?.config.tips ?? [];
 
   return (
     <div>
+      {platformTips.length > 0 && !tipsDismissed.value && (
+        <div class="msg info">
+          <div class="field-head">
+            <b>阅卷前温馨提示</b>
+            <button type="button" class="link" onClick={() => { tipsDismissed.value = true; }}>知道了</button>
+          </div>
+          <ul class="reasons" style="margin:4px 0 0">
+            {platformTips.map((t, i) => <li key={i}>{t}</li>)}
+          </ul>
+        </div>
+      )}
       <dl class="kv">
         <dt>考试</dt><dd title={task.exam.exam}>{task.exam.exam}</dd>
         <dt>题号</dt><dd>{task.exam.q_index}（{task.exam.subject}，满分 {fmt(Number(task.question.content.score ?? 0))}）</dd>
