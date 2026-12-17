@@ -67,6 +67,10 @@ export const lastImage       = signal('');  // 最后评分时的答卷图片 da
 export const sessionCount    = signal(0);
 /** 本批次计划阅卷份数（null 表示不限） */
 export const targetCount     = signal<number | null>(null);
+/** 阅卷数量输入框原始文本（保持 DOM 与校验状态同步） */
+export const targetCountInput = signal('');
+/** 阅卷数量输入非法时的校验提示 */
+export const targetCountError = signal<string | null>(null);
 /** 本批次已完成份数 */
 export const batchCount      = signal(0);
 /** 阅卷面板实时 OCR 关键词（增强潦草字迹识别） */

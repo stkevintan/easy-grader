@@ -2,7 +2,7 @@
 import { h } from 'preact';
 import type { TaskInfo } from '../../../shared/protocol';
 import { isAuto, judgeOnce, openConsole, openTaskForm, pauseAuto, resumeAuto, setMode, setTargetCount } from '../controller';
-import { batchCount, committing, compactMode, mode, ocrKeywords, sessionCount, targetCount, user } from '../store';
+import { batchCount, committing, compactMode, mode, ocrKeywords, sessionCount, targetCount, targetCountError, targetCountInput, user } from '../store';
 
 const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(1);
 
@@ -42,14 +42,16 @@ export function ReadyView({ task }: Props) {
           step={1}
           disabled={running}
           placeholder="留空不限"
-          value={target ?? ''}
+          value={targetCountInput.value}
           onInput={(e) => setTargetCount((e.target as HTMLInputElement).value)}
         />
-        {remaining !== null && (
+        {targetCountError.value ? (
+          <span class="quota-warn">{targetCountError.value}</span>
+        ) : remaining !== null ? (
           <span class={insufficient ? 'quota-warn' : 'muted'}>
             共需 {remaining} 次{insufficient ? '（额度不足）' : ''}
           </span>
-        )}
+        ) : null}
       </div>
 
       <div class="inline-field">

@@ -137,9 +137,8 @@ export class JudgeService {
     const rawTaskKw = task.question?.content?.keywords;
     const taskKeywords = (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
     const effectiveKeywords = customKeywords ?? taskKeywords;
-    const keywordsChanged = !!customKeywords && customKeywords !== taskKeywords;
 
-    if (!force && !keywordsChanged) {
+    if (!force) {
       const prev = await this.records.findOne({
         where: { userId, taskId, imageSha256: sha256, status: 'done' },
         order: { id: 'DESC' },

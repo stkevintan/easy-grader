@@ -445,3 +445,42 @@ test('结果页重评透传关键词并在改过分时提示不参与评分学�
   assert.equal(runCall.force, true);
   assert.equal(runCall.keywords, '关键词A');
 });
+
+test('结果页在关键词输入框按 Enter 不会误提交未重评分数', async () => {
+  const { p, flush, app, sent } = await setup();
+  p.store.state.value = { view: 'result', task, result };
+  await flush();
+  const kwInput = app.querySelector('#eg-result-keywords');
+  assert.ok(kwInput);
+  const KeyboardEventCtor = app.ownerDocument.defaultView.KeyboardEvent;
+  kwInput.dispatchEvent(new KeyboardEventCtor('keydown', { key: 'Enter', bubbles: true }));
+  await flush();
+  // 仍停留在 result 视图，未触发任何提交/反馈请求
+  assert.equal(p.store.state.value.view, 'result');
+  assert.equal(sent.filter((x) => x.cmd === 'judge.feedback').length, 0);
+});
+
+test('阅卷数量输入非法值时清除旧目标并阻止启动全自动', async () => {
+  const { p, flush, click, app } = await setup();
+  p.store.user.value = { id: 1, username: 't', role: 'user', credits: 100 };
+  p.store.state.value = { view: 'ready', task };
+  await flush();
+  const input = app.querySelector('#eg-target-count');
+  const EventCtor = app.ownerDocument.defaultView.Event;
+  input.value = '5';
+  input.dispatchEvent(new EventCtor('input', { bubbles: true }));
+  await flush();
+  assert.equal(p.store.targetCount.value, 5);
+
+  input.value = '0';
+  input.dispatchEvent(new EventCtor('input', { bubbles: true }));
+  await flush();
+  assert.equal(p.store.targetCount.value, null);
+  assert.match(app.textContent, /请输入 1-10000 的整数/);
+
+  click('全自动');
+  await flush();
+  click('确认开启');
+  await flush();
+  assert.equal(p.controller.isAuto.value, false);
+});

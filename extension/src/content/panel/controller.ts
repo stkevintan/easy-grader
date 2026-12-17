@@ -11,7 +11,7 @@ import { AdapterError, confirmUnchanged, fingerprint, fingerprintParts, isTransi
 import { captureAnswer } from '../capture';
 import {
   autoAttempted, autoConfirmPending, autoPaused, batchCount, clearNotice, committing, compactMode, effectiveMinConfidence, extVersion, flags, judgeCandidate, outdated, lastFingerprint, lastImage, mode, notice,
-  ocrKeywords, preset, sessionCount, setNotice, settings, state, subjects, targetCount, taskAutoEnterKey, user,
+  ocrKeywords, preset, sessionCount, setNotice, settings, state, subjects, targetCount, targetCountError, targetCountInput, taskAutoEnterKey, user,
 } from './store';
 import { TaskForm } from './forms/task-form';
 import type { Mode } from './store';
@@ -195,7 +195,7 @@ export async function judgeOnce(force = false, preCaptured?: string, _changeDept
   // 版本过旧：面板顶部已有常驻的更新提示，这里只是不再发请求（服务端也会拒绝）
   if (outdated.value) return null;
 
-  clearNotice();
+  if (_changeDepth === 0) clearNotice();
   state.value = { view: 'judging', task, auto: isAuto.value };
   const gen = ++judgeGeneration;
 
@@ -228,11 +228,13 @@ export async function judgeOnce(force = false, preCaptured?: string, _changeDept
       if (fpAfter && !isTransientFingerprint(fpAfter) && fpAfter !== fpBefore) {
         let newImg: string;
         try { newImg = await captureAnswer(cfg.pics); } catch {
+          if (gen !== judgeGeneration || state.value.view !== 'judging') return null;
           compactMode.value = false;
           setNotice('error', '阅卷页面答卷已变化，且获取当前答卷图片失败，请确认页面后重试');
           state.value = { view: 'ready', task };
           return null;
         }
+        if (gen !== judgeGeneration || state.value.view !== 'judging') return null;
         if (newImg !== image) {
           unexpectedChangeCount += 1;
           if (_changeDepth >= 2 || unexpectedChangeCount >= 3) {
@@ -494,19 +496,29 @@ export function pauseAuto() {
 }
 
 export function setTargetCount(raw: string) {
+  targetCountInput.value = raw;
   const trimmed = raw.trim();
   if (!trimmed) {
     targetCount.value = null;
+    targetCountError.value = null;
     return;
   }
   const n = Number(trimmed);
   if (Number.isInteger(n) && n > 0 && n <= 10000) {
     targetCount.value = n;
+    targetCountError.value = null;
+  } else {
+    targetCount.value = null;
+    targetCountError.value = '请输入 1-10000 的整数';
   }
 }
 
 /** 校验目标份数与剩余额度；不通过时展示提示并返回 false */
 function checkBatchQuota(): boolean {
+  if (targetCountError.value) {
+    setNotice('error', targetCountError.value);
+    return false;
+  }
   const t = targetCount.value;
   if (t !== null && (!Number.isInteger(t) || t <= 0)) {
     setNotice('error', '请输入正确的阅卷数量');

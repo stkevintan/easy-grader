@@ -53,10 +53,10 @@ export function ResultView({ task, result: r }: Props) {
   return (
     <div
       onKeyDown={(e) => {
-        // Esc 放弃；在分数框里按 Enter 等同主按钮（按钮自己的 Enter 仍是点它本身）
+        // Esc 放弃；只在分数输入框按 Enter 且非输入法合成时等同主按钮
         // 提交进行中忽略 Esc：否则看起来放弃了，实际分数仍可能被写入提交
         if (e.key === 'Escape') { e.preventDefault(); if (!busy.value) discard(); return; }
-        if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') {
+        if (e.key === 'Enter' && !e.isComposing && (e.target as HTMLElement).id === 'eg-score-input') {
           e.preventDefault();
           void primary();
         }
@@ -64,6 +64,7 @@ export function ResultView({ task, result: r }: Props) {
     >
       <div class="score">
         <input
+          id="eg-score-input"
           type="number" min={0} max={r.maxScore} step={task.scoreStep}
           value={score.value}
           disabled={autoRunning}
