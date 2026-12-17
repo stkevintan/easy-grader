@@ -279,6 +279,9 @@ async function handle(req: BgRequest, sender: Sender): Promise<unknown> {
         // 发布版：服务端地址固定，任何来源的修改都忽略
         delete next.serverUrl;
       }
+      if (Array.isArray(next.autoEnterTasks)) {
+        next.autoEnterTasks = [...new Set(next.autoEnterTasks.filter((x): x is string => typeof x === 'string' && x.length > 0))].slice(-100);
+      }
       await store.set({ settings: next });
       return settings();
     }
@@ -301,7 +304,12 @@ async function handle(req: BgRequest, sender: Sender): Promise<unknown> {
       return api('PUT', '/api/tasks', req.task);
     case 'judge.run':
       // 服务端单次模型超时 60s、默认最多重试 2 次，这里要留够 3 次尝试的时间
-      return api('POST', '/api/judge', { taskId: req.taskId, image: req.image, force: req.force ?? false }, 240000);
+      return api('POST', '/api/judge', {
+        taskId: req.taskId,
+        image: req.image,
+        force: req.force ?? false,
+        ...(req.keywords ? { keywords: req.keywords } : {}),
+      }, 240000);
     case 'record.confirm':
       return api('POST', `/api/records/${encodeURIComponent(req.gradingId)}/confirm`, {
         modifiedScore: req.modifiedScore,

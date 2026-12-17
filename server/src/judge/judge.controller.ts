@@ -64,7 +64,7 @@ export class JudgeController {
   @Post('judge')
   async run(@CurrentUser() u: AuthUser, @Body() dto: JudgeDto, @Req() req: Request) {
     await this.flags.assertClientVersion(u.id, req.headers[CLIENT_VERSION_HEADER]);
-    return this.judge.judge(u.id, dto.taskId, dto.image, dto.force);
+    return this.judge.judge(u.id, dto.taskId, dto.image, dto.force, dto.keywords);
   }
 
   @HttpCode(200)

@@ -16,6 +16,8 @@ export interface Settings {
   autoMinConfidence: number;
   /** 自动连续阅卷每份之间的最小间隔（毫秒），避免对阅卷平台造成高频访问 */
   autoIntervalMs: number;
+  /** 已记住「直接进入阅卷，不再询问」的任务键列表（platformHost::exam::q_index） */
+  autoEnterTasks?: string[];
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -68,7 +70,7 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** 对齐咖喱阅卷 taskInfo.exam */
+/** 考试与题号信息 */
 export interface ExamInfo {
   exam: string;
   subject: string;
@@ -77,21 +79,21 @@ export interface ExamInfo {
 
 export type QuestionContent = Record<string, string | number | undefined> & { score?: number };
 
-/** 对齐 taskInfo.question；不同题型在 content 里放不同字段 */
+/** 题目结构；不同题型在 content 里放不同字段 */
 export interface QuestionInfo {
   type: string;
   content: QuestionContent;
   extra?: string;
 }
 
-/** 对齐 taskInfo.majorInput */
+/** 主要评分输入 */
 export interface MajorInput {
   key: string;
   name: string;
   content: string;
 }
 
-/** 服务端下发的任务结构，对齐咖喱阅卷的 taskInfo */
+/** 服务端下发的任务结构 */
 export interface TaskInfo {
   taskId: number;
   judgeId: string;
@@ -157,7 +159,7 @@ export type BgRequest =
   | { cmd: 'adapter.save'; name: string; hostPattern: string; pathPattern: string; config: AdapterConfig }
   | { cmd: 'task.lookup'; platformHost: string; exam: string; q_index: string }
   | { cmd: 'task.upsert'; task: TaskInput }
-  | { cmd: 'judge.run'; taskId: number; image: string; force?: boolean }
+  | { cmd: 'judge.run'; taskId: number; image: string; force?: boolean; keywords?: string }
   | { cmd: 'record.confirm'; gradingId: string; modifiedScore: number; isAuto: boolean }
   | { cmd: 'image.fetch'; url: string }
   | { cmd: 'tab.capture' }

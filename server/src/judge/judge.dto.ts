@@ -18,7 +18,7 @@ import {
 
 export const SUBJECTS = ['语文', '数学', '英语', '历史', '地理', '道德与法治', '政治', '物理', '化学', '生物', '其他'];
 
-/** 对齐咖喱阅卷 taskInfo.exam */
+/** 考试与题号信息 */
 export class ExamDto {
   @IsString() @MaxLength(200) exam!: string;
   @IsIn(SUBJECTS) subject!: string;
@@ -72,6 +72,8 @@ export class JudgeDto {
   image!: string;
   /** 同一张答卷重复请求时直接返回旧结果，不重复扣费 */
   @IsOptional() @IsBoolean() force?: boolean;
+  /** 单次评分临时传入的 OCR 关键词，用于增强潦草字迹识别 */
+  @IsOptional() @IsString() @MaxLength(500) keywords?: string;
 }
 
 export class ConfirmDto {

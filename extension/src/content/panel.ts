@@ -16,13 +16,14 @@ import {
   init, stopAuto, maybeAutoJudge, isAuto, refreshFlags,
 } from './panel/controller';
 import {
-  sessionCount, preset, state, user, isPicking, mode, autoPaused, autoConfirmPending,
+  sessionCount, preset, state, user, isPicking, mode, autoPaused, autoConfirmPending, compactMode, batchCount, targetCount,
 } from './panel/store';
 
 export class Panel {
   private host: HTMLDivElement | null = null;
   private root: ShadowRoot | null = null;
   private appEl: HTMLElement | null = null;
+  private pillEl: HTMLButtonElement | null = null;
   private judgeWatcher: ReturnType<typeof setInterval> | null = null;
   private headerTimer: ReturnType<typeof setInterval> | null = null;
   private flagsTimer: ReturnType<typeof setInterval> | null = null;
@@ -74,7 +75,15 @@ export class Panel {
     panel.className = 'panel'; panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Easy Grader 阅卷助手');
     panel.append(head, appEl);
 
-    root.append(panel);
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'compact-pill';
+    pill.style.display = 'none';
+    pill.title = '点击恢复 Easy Grader 面板';
+    pill.addEventListener('click', () => { compactMode.value = false; });
+    this.pillEl = pill;
+
+    root.append(panel, pill);
     document.documentElement.append(host);
 
     // 拖动
@@ -113,9 +122,22 @@ export class Panel {
         : '';
     }
     if (this.titleEl) this.titleEl.textContent = isAuto.value ? 'Easy Grader · 全自动阅卷中' : mode.value === 'semi' ? 'Easy Grader · 半自动' : mode.value === 'auto' ? 'Easy Grader · 全自动已暂停' : 'Easy Grader';
-    // Reflect picking state on the .panel section so CSS .panel.picking works
+    // Reflect picking & compact states on the .panel section and pill
     const panelEl = this.root?.querySelector('section');
-    if (panelEl) panelEl.classList.toggle('picking', isPicking.value);
+    const compact = compactMode.value;
+    if (panelEl) {
+      panelEl.classList.toggle('picking', isPicking.value);
+      panelEl.style.display = compact ? 'none' : '';
+    }
+    if (this.pillEl) {
+      this.pillEl.style.display = compact ? 'flex' : 'none';
+      if (compact) {
+        const progress = targetCount.value !== null
+          ? `${batchCount.value}/${targetCount.value}`
+          : `已阅 ${sessionCount.value} 份`;
+        this.pillEl.textContent = isAuto.value ? `自动阅卷中 ${progress} · 点击展开` : `Easy Grader · 点击展开`;
+      }
+    }
   }
 
   close() {
@@ -124,6 +146,7 @@ export class Panel {
     mode.value = 'manual';
     autoPaused.value = false;
     autoConfirmPending.value = false;
+    compactMode.value = false;
     this.stopJudgeWatcher();
     if (this.headerTimer) { clearInterval(this.headerTimer); this.headerTimer = null; }
     if (this.flagsTimer) { clearInterval(this.flagsTimer); this.flagsTimer = null; }
@@ -134,6 +157,7 @@ export class Panel {
     this.root = null;
     this.titleEl = null;
     this.creditsEl = null;
+    this.pillEl = null;
   }
 
   toggle() {
