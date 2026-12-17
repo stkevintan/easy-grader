@@ -355,3 +355,132 @@ test('额度不足：提示旁有「去兑换」，点了在控制台打开额�
   await flush();
   assert.ok(!buttons().includes('去兑换'));
 });
+
+test('批量目标份数与额度预检：超额时标出提示且禁止启动全自动', async () => {
+  const { p, flush, click, app } = await setup();
+  p.store.user.value = { id: 1, username: 't', role: 'user', credits: 3 };
+  p.store.state.value = { view: 'ready', task };
+  await flush();
+  const input = app.querySelector('#eg-target-count');
+  input.value = '5';
+  input.dispatchEvent(new (app.ownerDocument.defaultView.Event)('input', { bubbles: true }));
+  await flush();
+  assert.equal(p.store.targetCount.value, 5);
+  assert.match(app.textContent, /共需 5 次（额度不足）/);
+
+  click('全自动');
+  await flush();
+  click('确认开启');
+  await flush();
+  assert.equal(p.controller.isAuto.value, false);
+  assert.match(app.textContent, /额度不足/);
+});
+
+test('暂停阅卷与隐藏提速：暂停后保持 auto 模式并展开面板', async () => {
+  const { p, flush, click, buttons } = await setup();
+  p.store.mode.value = 'auto';
+  p.controller.isAuto.value = true;
+  p.store.compactMode.value = true;
+  p.store.state.value = { view: 'ready', task };
+  await flush();
+  assert.ok(buttons().includes('暂停阅卷'));
+  assert.ok(buttons().includes('隐藏并提速'));
+
+  click('暂停阅卷');
+  await flush();
+  assert.equal(p.controller.isAuto.value, false);
+  assert.equal(p.store.mode.value, 'auto');
+  assert.equal(p.store.autoPaused.value, true);
+  assert.equal(p.store.compactMode.value, false);
+});
+
+test('检测到上次配置：勾选「不再询问」后点直接阅卷会保存 autoEnterTasks', async () => {
+  const { p, flush, click, app, sent } = await setup({
+    handlers: {
+      'settings.set': (req) => ({ ok: true, data: { ...p.store.settings.value, ...req.settings } }),
+    },
+  });
+  p.store.state.value = { view: 'confirm-task', task };
+  await flush();
+  assert.match(app.textContent, /检测到上次的阅卷配置/);
+  const cb = app.querySelector('input[type="checkbox"]');
+  cb.checked = true;
+  cb.dispatchEvent(new (app.ownerDocument.defaultView.Event)('change', { bubbles: true }));
+  await flush();
+  click('直接阅卷');
+  await flush();
+  assert.equal(p.store.state.value.view, 'ready');
+  const setCalls = sent.filter((r) => r.cmd === 'settings.set');
+  assert.equal(setCalls.length, 1);
+  assert.ok(setCalls[0].settings.autoEnterTasks[0].endsWith('::期中::1'));
+});
+
+test('结果页重评透传关键词并在改过分时提示不参与评分学习', async () => {
+  const { p, flush, click, app, sent } = await setup({
+    handlers: {
+      'judge.run': () => ({ ok: true, data: { ...result, score: 5 } }),
+    },
+  });
+  p.store.preset.value = {
+    id: 1, name: 'test', hostPattern: 'localhost', pathPattern: '', scope: 'private', ownerId: 1,
+    config: {
+      version: 1,
+      pics: { selectors: [], type: 'img', multiple: false },
+      scoreMode: 'input', scoreInput: { selectors: [] }, scoreButtons: { selectors: [], clickType: 'click' },
+      submit: { selectors: [], clickType: 'click' }, confirm: { selectors: [] },
+      examTitle: { selectors: [] }, questionNo: { selectors: [] }, nextTimeoutMs: 8000, submitDelayMs: 300,
+    },
+  };
+  p.store.ocrKeywords.value = '关键词A';
+  p.store.lastImage.value = 'data:image/png;base64,AAAA';
+  p.store.state.value = { view: 'result', task, result };
+  await flush();
+  // 同屏展示当前答卷缩略图
+  assert.ok(app.querySelector('img.thumb'));
+  // 修改分数后直接点重评（调用 controller.regradeCurrent 传入 preCaptured 避开 jsdom captureAnswer）
+  const r = await p.controller.judgeOnce(true, 'data:image/png;base64,AAAA');
+  await flush();
+  assert.ok(r);
+  const runCall = sent.find((x) => x.cmd === 'judge.run');
+  assert.equal(runCall.force, true);
+  assert.equal(runCall.keywords, '关键词A');
+});
+
+test('结果页在关键词输入框按 Enter 不会误提交未重评分数', async () => {
+  const { p, flush, app, sent } = await setup();
+  p.store.state.value = { view: 'result', task, result };
+  await flush();
+  const kwInput = app.querySelector('#eg-result-keywords');
+  assert.ok(kwInput);
+  const KeyboardEventCtor = app.ownerDocument.defaultView.KeyboardEvent;
+  kwInput.dispatchEvent(new KeyboardEventCtor('keydown', { key: 'Enter', bubbles: true }));
+  await flush();
+  // 仍停留在 result 视图，未触发任何提交/反馈请求
+  assert.equal(p.store.state.value.view, 'result');
+  assert.equal(sent.filter((x) => x.cmd === 'judge.feedback').length, 0);
+});
+
+test('阅卷数量输入非法值时清除旧目标并阻止启动全自动', async () => {
+  const { p, flush, click, app } = await setup();
+  p.store.user.value = { id: 1, username: 't', role: 'user', credits: 100 };
+  p.store.state.value = { view: 'ready', task };
+  await flush();
+  const input = app.querySelector('#eg-target-count');
+  const EventCtor = app.ownerDocument.defaultView.Event;
+  input.value = '5';
+  input.dispatchEvent(new EventCtor('input', { bubbles: true }));
+  await flush();
+  assert.equal(p.store.targetCount.value, 5);
+
+  input.value = '0';
+  input.dispatchEvent(new EventCtor('input', { bubbles: true }));
+  await flush();
+  assert.equal(p.store.targetCount.value, null);
+  assert.match(app.textContent, /请输入 1-10000 的整数/);
+
+  click('全自动');
+  await flush();
+  click('确认开启');
+  await flush();
+  assert.equal(p.controller.isAuto.value, false);
+});

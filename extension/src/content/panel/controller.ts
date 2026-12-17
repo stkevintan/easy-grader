@@ -10,8 +10,8 @@ import { signal } from '@preact/signals';
 import { AdapterError, confirmUnchanged, fingerprint, fingerprintParts, isTransientFingerprint, readPaperInfo, readScore, rejectText, setScore, submit, typeScore, verifyScore, waitForNext, waitRejectChange } from '../adapter';
 import { captureAnswer } from '../capture';
 import {
-  autoAttempted, autoConfirmPending, autoPaused, clearNotice, committing, effectiveMinConfidence, extVersion, flags, judgeCandidate, outdated, lastFingerprint, lastImage, mode, notice,
-  preset, sessionCount, setNotice, settings, state, subjects, user,
+  autoAttempted, autoConfirmPending, autoPaused, batchCount, clearNotice, committing, compactMode, effectiveMinConfidence, extVersion, flags, judgeCandidate, outdated, lastFingerprint, lastImage, mode, notice,
+  ocrKeywords, preset, sessionCount, setNotice, settings, state, subjects, targetCount, targetCountError, targetCountInput, taskAutoEnterKey, user,
 } from './store';
 import { TaskForm } from './forms/task-form';
 import type { Mode } from './store';
@@ -84,14 +84,42 @@ export async function lookupTask(cfg: AdapterConfig) {
         q_index: info.questionNo,
       });
       if (r.task) {
-        state.value = { view: 'ready', task: r.task };
-        setNotice('info', '已载入这道题上次的评分设置，可直接开始；需要修改请点「题目设置」');
+        const key = taskAutoEnterKey(location.host, r.task);
+        const remembered = settings.value?.autoEnterTasks?.includes(key) ?? false;
+        if (remembered) {
+          applyTaskContext(r.task);
+          state.value = { view: 'ready', task: r.task };
+          setNotice('info', '已根据上次配置自动进入阅卷，如需修改请点「题目设置」');
+        } else {
+          state.value = { view: 'confirm-task', task: r.task };
+        }
         return;
       }
     } catch { /* fall through to task form */ }
   }
   const info2 = readPaperInfo(cfg);
   state.value = { view: 'task', form: new TaskForm(null, { examTitle: info2.examTitle, questionNo: info2.questionNo, maxScore: info2.maxScore }), existingTask: null };
+}
+
+function applyTaskContext(task: TaskInfo) {
+  ocrKeywords.value = typeof task.question?.content?.keywords === 'string' ? task.question.content.keywords : '';
+  batchCount.value = 0;
+}
+
+export async function enterTaskDirectly(task: TaskInfo, remember: boolean) {
+  applyTaskContext(task);
+  if (remember) {
+    const key = taskAutoEnterKey(location.host, task);
+    const prev = settings.value?.autoEnterTasks ?? [];
+    if (!prev.includes(key)) {
+      const next = [...prev, key].slice(-100);
+      try {
+        settings.value = await bg<import('../../shared/protocol').Settings>({ cmd: 'settings.set', settings: { autoEnterTasks: next } });
+      } catch { /* non-blocking */ }
+    }
+  }
+  clearNotice();
+  state.value = { view: 'ready', task };
 }
 
 // ---------- 适配向导 ----------
@@ -132,6 +160,7 @@ export async function saveTask(form: TaskForm) {
   try {
     const task = await bg<TaskInfo>({ cmd: 'task.upsert', task: form.toTaskInput(location.host) });
     form.commit(task);
+    applyTaskContext(task);
     lastFingerprint.value = '';
     autoAttempted.value = '';
     setNotice('ok', '题目设置已保存');
@@ -146,8 +175,18 @@ export async function saveTask(form: TaskForm) {
 let abortController: AbortController | null = null;
 /** Monotonic counter to distinguish concurrent judgeOnce() calls. */
 let judgeGeneration = 0;
+/** 连续检测到答卷意外变化的次数（防死循环） */
+let unexpectedChangeCount = 0;
 
-export async function judgeOnce(force = false, preCaptured?: string): Promise<GradingInfo | null> {
+export async function regradeCurrent(hadManualEdit: boolean): Promise<GradingInfo | null> {
+  const r = await judgeOnce(true);
+  if (r && hadManualEdit) {
+    setNotice('info', '已重阅本卷：刚才手动修改的分数不会提交到平台，也不会参与评分学习');
+  }
+  return r;
+}
+
+export async function judgeOnce(force = false, preCaptured?: string, _changeDepth = 0): Promise<GradingInfo | null> {
   const cur = state.value;
   const task = 'task' in cur ? (cur as { task: TaskInfo }).task : null;
   if (!task) return null;
@@ -156,8 +195,8 @@ export async function judgeOnce(force = false, preCaptured?: string): Promise<Gr
   // 版本过旧：面板顶部已有常驻的更新提示，这里只是不再发请求（服务端也会拒绝）
   if (outdated.value) return null;
 
-  clearNotice();
-  state.value = { view: 'judging', task, auto: false };
+  if (_changeDepth === 0) clearNotice();
+  state.value = { view: 'judging', task, auto: isAuto.value };
   const gen = ++judgeGeneration;
 
   try {
@@ -168,15 +207,56 @@ export async function judgeOnce(force = false, preCaptured?: string): Promise<Gr
     const image = preCaptured ?? (await captureAnswer(cfg.pics));
     if (gen !== judgeGeneration) return null; // superseded by a newer request
     lastImage.value = image;
-    lastFingerprint.value = fingerprint(cfg);
-    const r = await bg<GradingInfo>({ cmd: 'judge.run', taskId: task.taskId, image, force });
+    const fpBefore = fingerprint(cfg);
+    lastFingerprint.value = fpBefore;
+    const kw = ocrKeywords.value.trim();
+    const r = await bg<GradingInfo>({
+      cmd: 'judge.run',
+      taskId: task.taskId,
+      image,
+      force,
+      ...(kw ? { keywords: kw } : {}),
+    });
     if (gen !== judgeGeneration) return null; // superseded while awaiting
     if (state.value.view !== 'judging') return null;
     if (user.value) user.value = { ...user.value, credits: r.balance };
+
+    // 自动/半自动期间，如果等待模型返回的过程中页面答卷已变化，不提交旧结果，自动重阅当前答卷
+    if ((mode.value === 'auto' || mode.value === 'semi') && !isTransientFingerprint(fpBefore)) {
+      let fpAfter = '';
+      try { fpAfter = fingerprint(cfg); } catch { /* ignore */ }
+      if (fpAfter && !isTransientFingerprint(fpAfter) && fpAfter !== fpBefore) {
+        let newImg: string;
+        try { newImg = await captureAnswer(cfg.pics); } catch {
+          if (gen !== judgeGeneration || state.value.view !== 'judging') return null;
+          compactMode.value = false;
+          setNotice('error', '阅卷页面答卷已变化，且获取当前答卷图片失败，请确认页面后重试');
+          state.value = { view: 'ready', task };
+          return null;
+        }
+        if (gen !== judgeGeneration || state.value.view !== 'judging') return null;
+        if (newImg !== image) {
+          unexpectedChangeCount += 1;
+          if (_changeDepth >= 2 || unexpectedChangeCount >= 3) {
+            unexpectedChangeCount = 0;
+            compactMode.value = false;
+            isAuto.value = false;
+            autoPaused.value = mode.value === 'auto';
+            setNotice('warn', '阅卷页面答卷多次发生变化，已暂停。自动阅卷过程中请勿手动回评或点击下一份');
+            state.value = { view: 'ready', task };
+            return null;
+          }
+          setNotice('warn', '检测到阅卷页面答卷已变化，上一份 AI 评分未提交，正在重新阅当前答卷');
+          return judgeOnce(false, newImg, _changeDepth + 1);
+        }
+      }
+    }
+    unexpectedChangeCount = 0;
     state.value = { view: 'result', task, result: r };
     return r;
   } catch (e) {
     if (gen !== judgeGeneration) return null; // superseded
+    compactMode.value = false;
     // 服务端说版本过旧：重新拉开关，面板会显示更新提示
     if (e instanceof BgError && e.status === 426) void refreshFlags(true);
     setNotice('error', errText(e), isOutOfCredits(e) ? { label: '去兑换', path: '/credits' } : undefined);
@@ -387,6 +467,7 @@ export function stopAuto(msg?: string) {
   autoStartGen++;
   const was = isAuto.value;
   isAuto.value = false;
+  compactMode.value = false;
   abortController?.abort();
   abortController = null;
   // In manual/semi-auto mode, also transition out of judging/waiting
@@ -396,6 +477,68 @@ export function stopAuto(msg?: string) {
     if (msg) setNotice('info', msg);
     state.value = { view: 'ready', task };
   }
+}
+
+/** 暂停全自动：保持 mode='auto' 与 autoPaused=true，方便老师改分后点「确认并继续自动」或「继续自动阅卷」 */
+export function pauseAuto() {
+  autoStartGen++;
+  isAuto.value = false;
+  autoPaused.value = true;
+  compactMode.value = false;
+  abortController?.abort();
+  abortController = null;
+  const cur = state.value;
+  const task = 'task' in cur ? (cur as { task: TaskInfo }).task : null;
+  if (task && (cur.view === 'judging' || cur.view === 'waiting')) {
+    state.value = { view: 'ready', task };
+  }
+  setNotice('info', '已暂停自动阅卷，可修改分数或检查答卷后继续');
+}
+
+export function setTargetCount(raw: string) {
+  targetCountInput.value = raw;
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    targetCount.value = null;
+    targetCountError.value = null;
+    return;
+  }
+  const n = Number(trimmed);
+  if (Number.isInteger(n) && n > 0 && n <= 10000) {
+    targetCount.value = n;
+    targetCountError.value = null;
+  } else {
+    targetCount.value = null;
+    targetCountError.value = '请输入 1-10000 的整数';
+  }
+}
+
+/** 校验目标份数与剩余额度；不通过时展示提示并返回 false */
+function checkBatchQuota(): boolean {
+  if (targetCountError.value) {
+    setNotice('error', targetCountError.value);
+    return false;
+  }
+  const t = targetCount.value;
+  if (t !== null && (!Number.isInteger(t) || t <= 0)) {
+    setNotice('error', '请输入正确的阅卷数量');
+    return false;
+  }
+  if (t !== null && batchCount.value >= t) {
+    batchCount.value = 0; // 上一批次已完成，开启新一轮
+  }
+  const u = user.value;
+  if (!u) return true;
+  const remaining = t !== null ? Math.max(1, t - batchCount.value) : 1;
+  if (u.credits <= 0) {
+    setNotice('error', '阅卷次数已用完，请先兑换额度', { label: '去兑换', path: '/credits' });
+    return false;
+  }
+  if (t !== null && u.credits < remaining) {
+    setNotice('error', `本次计划阅卷还需 ${remaining} 次，当前剩余 ${u.credits} 次，额度不足`, { label: '去兑换', path: '/credits' });
+    return false;
+  }
+  return true;
 }
 
 /** 本页面已经确认过一次全自动风险提示，之后再开启不再询问 */
@@ -450,6 +593,7 @@ export function cancelAutoConfirm() {
 
 /** 进入全自动：在就绪页直接开始循环；在结果页先让老师处理这一份 */
 function startAuto() {
+  if (!checkBatchQuota()) return;
   mode.value = 'auto';
   const view = state.value.view;
   if (view !== 'ready') {
@@ -476,7 +620,16 @@ export async function confirmAndContinue(score: number) {
   if (!ok) {
     // 提交失败（错误提示已由 commitScore 给出）：和循环里的失败一样回到手动
     autoPaused.value = false;
+    compactMode.value = false;
     mode.value = 'manual';
+    return;
+  }
+  batchCount.value += 1;
+  if (targetCount.value !== null && batchCount.value >= targetCount.value) {
+    autoPaused.value = false;
+    compactMode.value = false;
+    mode.value = 'manual';
+    setNotice('ok', `本次阅卷任务已完成（共阅 ${batchCount.value} 份）`);
     return;
   }
   autoPaused.value = false;
@@ -487,6 +640,7 @@ export async function confirmAndContinue(score: number) {
 export function resumeAuto() {
   if (mode.value !== 'auto' || isAuto.value || committing.value) return;
   if (!flags.value.auto_mode) { setMode('manual'); return; }
+  if (!checkBatchQuota()) return;
   autoPaused.value = false;
   void runAuto();
 }
@@ -502,11 +656,20 @@ export async function runAuto() {
   if (!s) return;
   const cur = state.value;
   if (cur.view !== 'ready') return;
+  if (!checkBatchQuota()) {
+    mode.value = 'manual';
+    return;
+  }
   isAuto.value = true;
   const ctrl = new AbortController();
   abortController = ctrl;
   const signal = ctrl.signal;
   while (isAuto.value && !signal.aborted) {
+    if (targetCount.value !== null && batchCount.value >= targetCount.value) {
+      compactMode.value = false;
+      setNotice('ok', `本次阅卷任务已完成（共阅 ${batchCount.value} 份）`);
+      break;
+    }
     const started = Date.now();
     // 每份之前看一眼开关（background 有缓存）：管理员暂停全自动后最晚几分钟内停下，
     // 服务端在确认接口上还会再拦一次
@@ -517,17 +680,25 @@ export async function runAuto() {
     if (r.confidence < effectiveMinConfidence.value) {
       isAuto.value = false;
       autoPaused.value = true;
+      compactMode.value = false;
       setNotice('warn', `置信度 ${Math.round(r.confidence * 100)}% 较低，已暂停。核对分数后点「确认并继续自动」，或切回手动`);
       break;
     }
     const ok = await commitScore(r.score, true, true, signal);
     if (!ok || !isAuto.value || signal.aborted) break;
+    batchCount.value += 1;
+    if (targetCount.value !== null && batchCount.value >= targetCount.value) {
+      compactMode.value = false;
+      setNotice('ok', `本次阅卷任务已完成（共阅 ${batchCount.value} 份）`);
+      break;
+    }
     const wait = s.autoIntervalMs - (Date.now() - started);
     if (wait > 0) await new Promise<void>((res) => setTimeout(res, wait));
   }
   // 只有当前这个循环还是"在跑的那个"时才收尾，避免停止后又开的新循环被误关
   if (abortController === ctrl || abortController === null) {
     isAuto.value = false;
+    compactMode.value = false;
     if (abortController === ctrl) abortController = null;
     // 出错、额度不足、阅完等原因中断：回到手动；低置信度暂停则保持全自动等老师确认
     if (mode.value === 'auto' && !autoPaused.value) mode.value = 'manual';

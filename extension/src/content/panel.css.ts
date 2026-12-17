@@ -92,4 +92,18 @@ button.link { border: 0; background: none; padding: 0; color: #2563eb; font: inh
 .msg.confirm b { font-size: 13px; }
 .confirm-actions { margin-top: 8px; }
 .keys { margin: 6px 0 0; text-align: right; }
+.inline-field { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+.inline-field label { margin: 0; white-space: nowrap; flex-shrink: 0; min-width: 52px; }
+.inline-field input { flex: 1; min-width: 0; padding: 4px 7px; font-size: 12px; }
+.quota-warn { color: #b91c1c; font-size: 12px; white-space: nowrap; font-weight: 600; }
+.check-row { display: flex; align-items: center; gap: 4px; margin: 10px 0 6px; cursor: pointer; }
+.thumb-box { margin: 6px 0; }
+.thumb { width: 100%; max-height: 96px; object-fit: contain; background: #f8fafc;
+  border: 1px solid #e2e8f0; border-radius: 6px; margin-top: 4px; cursor: zoom-in; display: block; }
+.thumb.expanded { max-height: 360px; cursor: zoom-out; }
+.compact-pill { position: fixed; right: 16px; bottom: 16px; z-index: 2147483645;
+  display: flex; align-items: center; gap: 6px; padding: 8px 14px; border: 0; border-radius: 999px;
+  background: #1e293b; color: #fff; font: 12px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  box-shadow: 0 6px 20px rgba(15,23,42,.28); cursor: pointer; }
+.compact-pill:hover { background: #0f172a; }
 `;

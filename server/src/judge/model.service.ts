@@ -164,8 +164,9 @@ export function parseVerdict(
 }
 
 /** 第一阶段：只转录，不带题目、参考答案和评分标准，避免模型按得分点“补全”文字 */
-export function buildOcrPrompt(): string {
-  return [
+export function buildOcrPrompt(keywords?: string): string {
+  const kw = keywords?.trim();
+  const lines = [
     '请逐字转录图片中学生手写的答卷内容。',
     '要求：',
     '1. 只转录学生手写的内容，忽略印刷的题目、题号、分值、页眉页脚。',
@@ -173,8 +174,14 @@ export function buildOcrPrompt(): string {
     '3. 严禁根据常识、上下文或常见表述补全任何词语，宁可写 □。',
     '4. 保留学生原有的序号和换行；划掉的内容用「（划掉：…）」标出。',
     '5. 如果图片中没有手写内容，只输出：（空白）',
-    '直接输出转录文字，不要解释，不要输出 JSON。',
-  ].join('\n');
+  ];
+  if (kw) {
+    lines.push(
+      `6. 以下为老师提供的可能出现的参考关键词，仅当手写字迹潦草且笔画字形与关键词高度吻合时可参考辨认，严禁凭空编造答卷中未写出的词：${kw}`,
+    );
+  }
+  lines.push('直接输出转录文字，不要解释，不要输出 JSON。');
+  return lines.join('\n');
 }
 
 /** 转录结果是否表示空白答卷 */
@@ -298,6 +305,7 @@ export class ModelService implements OnModuleInit {
     recordId: number,
     examples: GoldExample[] = [],
     profile = 'default',
+    ocrKeywords?: string,
   ): Promise<ModelVerdict> {
     const m = this.modelFor(profile);
     if (!this.isUsable(m)) {
@@ -319,7 +327,9 @@ export class ModelService implements OnModuleInit {
       // 第一阶段：纯转录。提示词里没有题目、参考答案和评分标准，避免模型按得分点补全文字
       let transcript = '';
       if (this.cfg.ocr.twoPass) {
-        const ocrPrompt = buildOcrPrompt();
+        const rawTaskKw = task.question?.content?.keywords;
+        const effectiveKw = ocrKeywords?.trim() || (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
+        const ocrPrompt = buildOcrPrompt(effectiveKw);
         const ocrStarted = Date.now();
         try {
           const r = await this.withRetry('识别答卷', () => {

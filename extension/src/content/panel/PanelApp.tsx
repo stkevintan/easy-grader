@@ -9,6 +9,7 @@ import { openConsole, outdatedText } from './controller';
 import type { PanelState } from './store';
 import { LoginView } from './views/LoginView';
 import { AdaptView } from './views/AdaptView';
+import { ConfirmTaskView } from './views/ConfirmTaskView';
 import { TaskFormView } from './views/TaskFormView';
 import { ReadyView } from './views/ReadyView';
 import { ResultView } from './views/ResultView';
@@ -23,9 +24,10 @@ export function PanelApp() {
 
   const renderView = (s: PanelState) => {
     switch (s.view) {
-      case 'login':   return <LoginView />;
-      case 'adapt':   return <AdaptView draft={s.draft} />;
-      case 'task':    return <TaskFormView form={s.form} existingTask={s.existingTask} />;
+      case 'login':        return <LoginView />;
+      case 'adapt':        return <AdaptView draft={s.draft} />;
+      case 'confirm-task': return <ConfirmTaskView task={s.task} />;
+      case 'task':         return <TaskFormView form={s.form} existingTask={s.existingTask} />;
       case 'ready':   return <ReadyView task={s.task} />;
       case 'judging': return <JudgingView task={s.task} />;
       case 'result':  return <ResultView task={s.task} result={s.result} />;

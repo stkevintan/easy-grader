@@ -15,6 +15,7 @@ import { TaskForm } from './forms/task-form';
 export type PanelState =
   | { view: 'login' }
   | { view: 'adapt'; draft: AdapterConfig }
+  | { view: 'confirm-task'; task: TaskInfo }
   | { view: 'task'; form: TaskForm; existingTask: TaskInfo | null }
   | { view: 'ready'; task: TaskInfo }
   | { view: 'judging'; task: TaskInfo; auto: boolean }
@@ -64,8 +65,24 @@ export const autoAttempted  = signal('');   // 已经自动触发过的指纹
 export const lastFingerprint = signal('');  // 最后评分时的答卷指纹
 export const lastImage       = signal('');  // 最后评分时的答卷图片 data URL
 export const sessionCount    = signal(0);
+/** 本批次计划阅卷份数（null 表示不限） */
+export const targetCount     = signal<number | null>(null);
+/** 阅卷数量输入框原始文本（保持 DOM 与校验状态同步） */
+export const targetCountInput = signal('');
+/** 阅卷数量输入非法时的校验提示 */
+export const targetCountError = signal<string | null>(null);
+/** 本批次已完成份数 */
+export const batchCount      = signal(0);
+/** 阅卷面板实时 OCR 关键词（增强潦草字迹识别） */
+export const ocrKeywords     = signal('');
+/** 隐藏面板并提速：收起为右下角状态浮标，暂停/完成/异常时自动展开 */
+export const compactMode     = signal(false);
 /** 适配向导点选中：面板收成一条，让出页面操控权 */
 export const isPicking        = signal(false);
+
+export function taskAutoEnterKey(host: string, task: Pick<TaskInfo, 'exam'>): string {
+  return `${host}::${task.exam.exam}::${task.exam.q_index}`;
+}
 
 // ---------- 便利写入 ----------
 

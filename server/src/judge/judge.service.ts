@@ -130,9 +130,13 @@ export class JudgeService {
     return { bytes: buf.length, sha256: createHash('sha256').update(buf).digest('hex') };
   }
 
-  async judge(userId: number, taskId: number, image: string, force = false): Promise<GradingInfo> {
+  async judge(userId: number, taskId: number, image: string, force = false, keywords?: string): Promise<GradingInfo> {
     const task = await this.taskEntity(userId, taskId);
     const { sha256 } = this.decodeImage(image);
+    const customKeywords = keywords?.trim() || undefined;
+    const rawTaskKw = task.question?.content?.keywords;
+    const taskKeywords = (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
+    const effectiveKeywords = customKeywords ?? taskKeywords;
 
     if (!force) {
       const prev = await this.records.findOne({
@@ -142,10 +146,10 @@ export class JudgeService {
       if (prev) return toGradingInfo(prev, task, true, this.billing.balance(userId));
     }
 
-    const key = `${userId}:${taskId}:${sha256}`;
+    const key = `${userId}:${taskId}:${sha256}:${effectiveKeywords ?? ''}`;
     const running = this.inflight.get(key);
     if (running) return running;
-    const p = this.runJudge(userId, task, image, sha256).finally(() => this.inflight.delete(key));
+    const p = this.runJudge(userId, task, image, sha256, effectiveKeywords).finally(() => this.inflight.delete(key));
     this.inflight.set(key, p);
     return p;
   }
@@ -156,6 +160,7 @@ export class JudgeService {
     task: GradingTask,
     image: string,
     sha256: string,
+    ocrKeywords?: string,
   ): Promise<GradingInfo> {
     let rec = await this.records.save(
       this.records.create({
@@ -183,7 +188,7 @@ export class JudgeService {
       // 功能开关 model_profile 决定这个用户用哪套模型方案，记在评分记录上便于对比
       const profile = await this.flags.get<string>('model_profile', userId);
       rec.modelProfile = profile;
-      const v = await this.model.grade(task, image, sha256, rec.id, examples, profile);
+      const v = await this.model.grade(task, image, sha256, rec.id, examples, profile, ocrKeywords);
       Object.assign(rec, {
         status: 'done',
         aiScore: v.score,
