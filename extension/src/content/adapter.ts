@@ -147,13 +147,31 @@ function findScoreButton(cfg: AdapterConfig, score: number, maxScore: number): H
   return null;
 }
 
-/** 当前可写的分数输入框；平台可能临时重渲染，所以每次写分都重新查 */
-function inputTarget(cfg: AdapterConfig): HTMLInputElement | HTMLTextAreaElement {
+/** 返回当前页面可见的分数输入框数量（>1 表示一页多题 / 多给分框场景） */
+export function scoreInputCount(cfg: AdapterConfig): number {
+  if (cfg.scoreMode === 'buttons') return 1;
+  return queryAll(cfg.scoreInput.selectors).filter(isVisible).length;
+}
+
+/** 当前可写的分数输入框；平台可能临时重渲染，所以每次写分都重新查。boxIndex 仅在多给分框时指定（0-based） */
+function inputTarget(cfg: AdapterConfig, boxIndex?: number): HTMLInputElement | HTMLTextAreaElement {
   const inputs = queryAll(cfg.scoreInput.selectors).filter(isVisible);
-  if (inputs.length !== 1) {
-    throw new AdapterError(inputs.length ? '找到多个分数输入框，无法确定写到哪一个，请重新点选适配' : '找不到分数输入框');
+  let el: HTMLElement | undefined;
+  if (typeof boxIndex === 'number' && Number.isInteger(boxIndex) && boxIndex >= 0) {
+    if (boxIndex >= inputs.length) {
+      throw new AdapterError(`找不到第 ${boxIndex + 1} 个分数输入框（当前页共 ${inputs.length} 个）`);
+    }
+    el = inputs[boxIndex];
+  } else {
+    if (inputs.length !== 1) {
+      throw new AdapterError(
+        inputs.length
+          ? `找到多个分数输入框（共 ${inputs.length} 个），请在面板中选择「一页多题」目标给分框，或重新点选适配`
+          : '找不到分数输入框',
+      );
+    }
+    el = inputs[0];
   }
-  const el = inputs[0];
   if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) throw new AdapterError('点选的分数框不是输入框');
   if (el.disabled || el.readOnly) throw new AdapterError('分数输入框当前不可编辑');
   return el;
@@ -163,19 +181,28 @@ function inputTarget(cfg: AdapterConfig): HTMLInputElement | HTMLTextAreaElement
  * 写分。默认写完不 blur、不按 Enter：有些平台把这两件事当成「保存并切换下一题」，
  * 写完立刻翻页，后面读回校验读到的是下一题的空白框，误判成平台拒绝了输入。
  */
-export function setScore(cfg: AdapterConfig, score: number, maxScore: number, opts: { blur?: boolean } = {}) {
+export function setScore(
+  cfg: AdapterConfig,
+  score: number,
+  maxScore: number,
+  opts: { blur?: boolean; boxIndex?: number } = {},
+) {
   if (cfg.scoreMode === 'buttons') {
     const btn = findScoreButton(cfg, score, maxScore);
     if (!btn) throw new AdapterError(`打分板上找不到「${fmt(score)}」分的按钮，请手动给分`);
     clickElement(btn, cfg.scoreButtons.clickType);
     return;
   }
-  setInputValue(inputTarget(cfg), fmt(score), { blur: opts.blur ?? false, enter: false });
+  setInputValue(inputTarget(cfg, opts.boxIndex), fmt(score), { blur: opts.blur ?? false, enter: false });
 }
 
 /** 当前输入框里读到的分数文本；读不到返回 null */
-export function readScore(cfg: AdapterConfig): string | null {
+export function readScore(cfg: AdapterConfig, boxIndex?: number): string | null {
   const inputs = queryAll(cfg.scoreInput.selectors).filter(isVisible);
+  if (typeof boxIndex === 'number' && Number.isInteger(boxIndex) && boxIndex >= 0) {
+    if (boxIndex >= inputs.length) return null;
+    return String((inputs[boxIndex] as HTMLInputElement).value ?? '');
+  }
   if (inputs.length !== 1) return null;
   return String((inputs[0] as HTMLInputElement).value ?? '');
 }
@@ -191,14 +218,19 @@ function parseScore(text: string): number {
  * 平台可能在自己的一套状态更新后重写输入框（受控组件、格式化、异步校验），
  * 所以这里轮询一段时间，期间只要读到期望的分数就算成功，而不是只读一次。
  */
-export async function verifyScore(cfg: AdapterConfig, score: number, timeoutMs = 1200): Promise<boolean> {
+export async function verifyScore(
+  cfg: AdapterConfig,
+  score: number,
+  timeoutMs = 1200,
+  boxIndex?: number,
+): Promise<boolean> {
   if (cfg.scoreMode === 'buttons') return true;
   const want = Number(fmt(score));
   const deadline = Date.now() + timeoutMs;
   // 读到一次不算数：平台可能稍后再改写输入框，值要稳定一小段时间才算写入成功
   let matchedAt = 0;
   for (;;) {
-    const text = readScore(cfg);
+    const text = readScore(cfg, boxIndex);
     const ok = text !== null && parseScore(text) === want;
     if (ok && !matchedAt) matchedAt = Date.now();
     if (!ok) matchedAt = 0;
@@ -213,8 +245,8 @@ export async function verifyScore(cfg: AdapterConfig, score: number, timeoutMs =
  * 有的平台只认键盘/输入法事件，直接改 value 再派发 input 时，它内部的表单状态仍是空，
  * 提交时就会提示「分数不能为空」。
  */
-export async function typeScore(cfg: AdapterConfig, score: number) {
-  const el = inputTarget(cfg);
+export async function typeScore(cfg: AdapterConfig, score: number, boxIndex?: number) {
+  const el = inputTarget(cfg, boxIndex);
   const value = fmt(score);
   el.focus();
   el.select?.();

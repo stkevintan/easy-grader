@@ -587,3 +587,33 @@ test('题目设置：语文/英语作文专属字数规则配置器校验与序�
   assert.match(upsert.task.question.extra, /\[语文作文字数规则\]/);
   assert.match(upsert.task.question.extra, /标准字数: 800/);
 });
+
+test('答卷图像设置：持久化裁剪框、横向拼接、字迹增强与一页多题给分框并在就绪页展示', async () => {
+  const { p, flush, click, app, sent } = await setup();
+  p.store.state.value = { view: 'ready', task: taskWithRubric };
+  p.store.detectedBoxCount.value = 3;
+  await flush();
+  assert.match(app.textContent, /一页多题：检测到 3 个给分框/);
+
+  click('第 2 框');
+  await flush();
+  await p.controller.updateTaskImageOpts(taskWithRubric, {
+    crop: { x: 0.1, y: 0.2, w: 0.5, h: 0.4 },
+    stitch: 'horizontal',
+    enhance: true,
+  });
+  await flush();
+
+  assert.match(app.textContent, /已切题/);
+  assert.match(app.textContent, /横向拼接/);
+  assert.match(app.textContent, /字迹增强/);
+
+  const setCalls = sent.filter((x) => x.cmd === 'settings.set');
+  assert.ok(setCalls.length >= 2);
+  const lastSaved = setCalls.at(-1).settings.taskImageOpts;
+  const savedOpt = Object.values(lastSaved)[0];
+  assert.equal(savedOpt.boxIndex, 1);
+  assert.equal(savedOpt.stitch, 'horizontal');
+  assert.equal(savedOpt.enhance, true);
+  assert.deepEqual({ ...savedOpt.crop }, { x: 0.1, y: 0.2, w: 0.5, h: 0.4 });
+});
