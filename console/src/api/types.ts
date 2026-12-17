@@ -57,6 +57,7 @@ export interface TaskAnalytics {
   subject: string;
   maxScore: number;
   total: number;
+  skippedOutOfScale?: number;
   confirmed: number;
   avgScore: number;
   fullRate: number;
@@ -85,6 +86,7 @@ export interface TaskInfo {
   question: { type: string; content: Record<string, string | number | undefined> & { score?: number }; extra?: string };
   majorInput: { key: string; name: string; content: string };
   rubricPoints?: Rubric | null;
+  rubricBasis?: string;
   rubricBasisChanged?: boolean;
 }
 

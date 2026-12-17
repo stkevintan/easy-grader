@@ -193,6 +193,7 @@ function RubricEditor({ task }: { task: TaskInfo }) {
   );
   const [rule, setRule] = useState<RubricRule>(() => initial?.rule ?? { kind: 'sum' });
   const [fromRef, setFromRef] = useState<boolean>(Boolean(initial?.fromReference));
+  const [basis, setBasis] = useState<string | undefined>(() => task.rubricBasis ?? initial?.basis);
   const [savedMsg, setSavedMsg] = useState('');
 
   const draft = useMutation({
@@ -201,6 +202,7 @@ function RubricEditor({ task }: { task: TaskInfo }) {
       setPoints(d.points.map((p) => ({ ...p })));
       setRule(d.rule);
       setFromRef(Boolean(d.fromReference));
+      setBasis(d.basis);
       setSavedMsg('已生成 AI 草稿，请核对修改后点击「确认生效」');
     },
   });
@@ -211,8 +213,10 @@ function RubricEditor({ task }: { task: TaskInfo }) {
         points,
         rule,
         fromReference: fromRef,
+        ...(basis ? { basis } : {}),
       }),
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      if (updated.rubricBasis) setBasis(updated.rubricBasis);
       setSavedMsg('得分要点已确认生效');
       qc.invalidateQueries({ queryKey: ['tasks'] });
       qc.invalidateQueries({ queryKey: ['task', task.taskId] });
@@ -227,6 +231,8 @@ function RubricEditor({ task }: { task: TaskInfo }) {
       qc.invalidateQueries({ queryKey: ['task', task.taskId] });
     },
   });
+
+  const busy = draft.isPending || save.isPending || clear.isPending;
 
   const updatePoint = (idx: number, patch: Partial<RubricPoint>) => {
     setPoints((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)));
@@ -247,7 +253,9 @@ function RubricEditor({ task }: { task: TaskInfo }) {
 
   const removePoint = (idx: number) => {
     if (points.length <= 1) return;
+    const nextLen = points.length - 1;
     setPoints((prev) => prev.filter((_, i) => i !== idx));
+    setRule((r) => (r.kind === 'best' && r.n > nextLen ? { kind: 'best', n: nextLen } : r));
     setSavedMsg('');
   };
 
@@ -259,11 +267,11 @@ function RubricEditor({ task }: { task: TaskInfo }) {
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="text-sm font-medium">结构化得分要点（1~12 条）</div>
         <div className="flex flex-wrap gap-2">
-          <Button disabled={draft.isPending} onClick={() => draft.mutate()}>
+          <Button disabled={busy} onClick={() => draft.mutate()}>
             {draft.isPending ? '生成草稿中…' : 'AI 生成草稿'}
           </Button>
           {task.rubricPoints && (
-            <Button variant="danger" disabled={clear.isPending} onClick={() => clear.mutate()}>
+            <Button variant="danger" disabled={busy} onClick={() => clear.mutate()}>
               清除要点
             </Button>
           )}
@@ -370,7 +378,7 @@ function RubricEditor({ task }: { task: TaskInfo }) {
             各点合计 <strong>{totalScore}</strong> 分 / 满分 <strong>{maxScore}</strong> 分（步长 {task.scoreStep}）
           </span>
         </div>
-        <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate()}>
+        <Button variant="primary" disabled={busy} onClick={() => save.mutate()}>
           {save.isPending ? '保存中…' : '确认生效'}
         </Button>
       </div>
@@ -381,19 +389,21 @@ function RubricEditor({ task }: { task: TaskInfo }) {
   );
 }
 
-/** 控制台考情分析报告面板（得分分布 + 高频错因 + AI 教学诊断与变式训练） */
+/** 控制台考情分析报告面板（得分分布 + 高频评分说明 + AI 教学诊断与变式训练） */
 function AnalyticsPanel({ task }: { task: TaskInfo }) {
   const analytics = useQuery({
     queryKey: ['task-analytics', task.taskId],
     queryFn: () => api<TaskAnalytics>('GET', `/api/tasks/${task.taskId}/analytics`),
   });
-  const [report, setReport] = useState<TaskAnalyticsReport | null>(null);
+  const [reportSnapshot, setReportSnapshot] = useState<{ stats: TaskAnalytics; report: TaskAnalyticsReport } | null>(null);
   const genReport = useMutation({
     mutationFn: () => api<{ stats: TaskAnalytics; report: TaskAnalyticsReport }>('POST', `/api/tasks/${task.taskId}/analytics/report`),
-    onSuccess: (res) => setReport(res.report),
+    onSuccess: (res) => setReportSnapshot(res),
   });
 
-  const d = analytics.data;
+  // 展示报告时使用报告同次统计快照，保证图表与报告口径一致
+  const d = reportSnapshot?.stats ?? analytics.data;
+  const report = reportSnapshot?.report ?? null;
   const maxBucketCount = d?.distribution.reduce((m, b) => Math.max(m, b.count), 0) || 1;
 
   return (
@@ -462,9 +472,9 @@ function AnalyticsPanel({ task }: { task: TaskInfo }) {
             </div>
 
             <div className="rounded-md border border-slate-200 p-3 dark:border-slate-700">
-              <div className="mb-2 text-xs font-medium text-slate-600 dark:text-slate-300">高频扣分 / 失分原因</div>
+              <div className="mb-2 text-xs font-medium text-slate-600 dark:text-slate-300">非满分答卷高频评分说明</div>
               {d.topReasons.length === 0 ? (
-                <p className="text-xs text-slate-400">暂无扣分记录（全部满分或未附原因）</p>
+                <p className="text-xs text-slate-400">暂无非满分评分说明</p>
               ) : (
                 <ul className="flex flex-col gap-1.5 text-xs">
                   {d.topReasons.map((r, i) => (

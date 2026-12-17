@@ -125,6 +125,8 @@ export class GradingTask {
   @Column({ type: 'text', default: '' }) rubric!: string;
   /** 结构化得分要点（docs/point-grading.md），null 表示沿用普通评分标准 */
   @Column({ type: 'simple-json', nullable: true }) rubricPoints!: Rubric | null;
+  /** 要点版本号单调递增计数（docs/point-grading.md 3.1 节：清除要点后也不重置） */
+  @Column({ type: 'integer', default: 0 }) rubricVersion!: number;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
 }

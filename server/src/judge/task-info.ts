@@ -43,6 +43,8 @@ export interface TaskInfo {
   question: QuestionInfo;
   majorInput: MajorInput;
   rubricPoints?: Rubric | null;
+  /** 当前任务依据文本的哈希（供控制台提交要点时防并发覆盖） */
+  rubricBasis?: string;
   /** 评分标准/题目文本相较生成要点时是否已变动 */
   rubricBasisChanged?: boolean;
 }
@@ -89,7 +91,8 @@ export function toTaskInfo(t: GradingTask): TaskInfo {
     score: Number(question.content.score),
   };
   const rubricPoints = t.rubricPoints ?? null;
-  const rubricBasisChanged = rubricPoints ? rubricPoints.basis !== rubricBasisHash(t) : false;
+  const rubricBasis = rubricBasisHash(t);
+  const rubricBasisChanged = rubricPoints ? rubricPoints.basis !== rubricBasis : false;
   return {
     taskId: t.id,
     judgeId: t.judgeId ?? '',
@@ -103,6 +106,7 @@ export function toTaskInfo(t: GradingTask): TaskInfo {
     },
     majorInput,
     rubricPoints,
+    rubricBasis,
     rubricBasisChanged,
   };
 }

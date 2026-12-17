@@ -172,12 +172,47 @@ describe('Rubric A-phase & Exam Analytics e2e', () => {
     expect(rescaled.body.rubricPoints.version).toBe(2);
     expect(rescaled.body.rubricPoints.confirmedAt).toBeNull();
 
-    // 清除要点
+    // 校验边界：best 缺 n、非法步长小数、空嵌套数组均返回 400；过期 basis 返回 409
+    await request(app.getHttpServer())
+      .put(`/api/tasks/${taskId}/rubric`)
+      .set('authorization', `Bearer ${token}`)
+      .send({ points: drafted.body.draft.points, rule: { kind: 'best' } })
+      .expect(400);
+    await request(app.getHttpServer())
+      .put(`/api/tasks/${taskId}/rubric`)
+      .set('authorization', `Bearer ${token}`)
+      .send({
+        points: [{ id: 'p1', label: '①', text: '非步长小数', examples: '', score: 6.001, allowPartial: true }],
+        rule: { kind: 'sum' },
+      })
+      .expect(400);
+    await request(app.getHttpServer())
+      .put(`/api/tasks/${taskId}/rubric`)
+      .set('authorization', `Bearer ${token}`)
+      .send({ points: [[]], rule: [] })
+      .expect(400);
+    await request(app.getHttpServer())
+      .put(`/api/tasks/${taskId}/rubric`)
+      .set('authorization', `Bearer ${token}`)
+      .send({ points: drafted.body.draft.points, rule: drafted.body.draft.rule, basis: '00000000deadbeef' })
+      .expect(409);
+
+    // 清除要点后再重建，版本号保持单调递增（v2 -> v3，不重置为 v1）
     const cleared = await request(app.getHttpServer())
       .delete(`/api/tasks/${taskId}/rubric`)
       .set('authorization', `Bearer ${token}`)
       .expect(200);
     expect(cleared.body.rubricPoints).toBeNull();
+
+    const recreated = await request(app.getHttpServer())
+      .put(`/api/tasks/${taskId}/rubric`)
+      .set('authorization', `Bearer ${token}`)
+      .send({
+        points: [{ id: 'p1', label: '①', text: '新满分要点', examples: '', score: 12, allowPartial: true }],
+        rule: { kind: 'sum' },
+      })
+      .expect(200);
+    expect(recreated.body.rubricPoints.version).toBe(3);
   });
 
   it('computes exam analytics and generates AI report in mock mode', async () => {
@@ -214,6 +249,12 @@ describe('Rubric A-phase & Exam Analytics e2e', () => {
       .post('/api/judge')
       .set('authorization', `Bearer ${token}`)
       .send({ taskId, image: makeTinyPng(2) })
+      .expect(200);
+    // 同一答卷 force 重评不应重复计入总份数
+    await request(app.getHttpServer())
+      .post('/api/judge')
+      .set('authorization', `Bearer ${token}`)
+      .send({ taskId, image: makeTinyPng(2), force: true })
       .expect(200);
 
     await request(app.getHttpServer())

@@ -133,14 +133,18 @@ export class SaveRubricDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(12)
+  @IsObject({ each: true })
   @ValidateNested({ each: true })
   @Type(() => RubricPointDto)
   points!: RubricPointDto[];
 
   @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => RubricRuleDto)
   rule!: RubricRuleDto;
 
   @IsOptional() @IsBoolean() fromReference?: boolean;
+  /** 可选：前端起草或加载时的依据哈希，若与任务当前依据不符返回 409 */
+  @IsOptional() @IsString() @Length(8, 32) basis?: string;
 }
