@@ -164,8 +164,8 @@ export function parseEnglishEssayRule(extra: string): EnglishEssayRule {
 /** 剥离 extra 中原有的作文规则块，保留用户手写的其它补充说明 */
 export function stripEssayRuleBlock(extra: string): string {
   return extra
-    .replace(/\[语文作文字数规则\][\s\S]*?(?=\n\n\[|$)/g, '')
-    .replace(/\[英语作文词数规则\][\s\S]*?(?=\n\n\[|$)/g, '')
+    .replace(/(?:\n\n)?\[语文作文字数规则\][\s\S]*?(?=\n\n|$)/g, '')
+    .replace(/(?:\n\n)?\[英语作文词数规则\][\s\S]*?(?=\n\n|$)/g, '')
     .trim();
 }
 

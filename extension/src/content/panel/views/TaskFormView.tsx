@@ -1,6 +1,6 @@
 /** 题目设置视图（受控表单 + 识图输入 + AI 智能优化 + 提交前核查 + 历史细则 + 作文规则） */
 import { h } from 'preact';
-import { useRef } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import { useSignal } from '@preact/signals';
 import { bg, type TaskInfo } from '../../../shared/protocol';
 import { saveTask, startAdapt } from '../controller';
@@ -82,6 +82,8 @@ export function TaskFormView({ form, existingTask }: Props) {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fileTargetRef = useRef<TextFieldKey>('rubric');
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
 
   const f = form.values;
   const e = form.errors;
@@ -110,11 +112,13 @@ export function TaskFormView({ form, existingTask }: Props) {
     try {
       const image = await normalizeImageBlob(blob);
       const res = await bg<{ text: string }>({ cmd: 'assist.ocr', image });
+      if (!mountedRef.current) return;
       applyTextToField(field, res.text ?? '', '识图输入');
     } catch (err) {
+      if (!mountedRef.current) return;
       assistMsg.value = { kind: 'error', text: `识图失败：${err instanceof Error ? err.message : String(err)}` };
     } finally {
-      ocrBusyField.value = null;
+      if (mountedRef.current) ocrBusyField.value = null;
     }
   };
 
@@ -146,12 +150,14 @@ export function TaskFormView({ form, existingTask }: Props) {
         ...(f.reference.trim() ? { reference: f.reference.trim() } : {}),
         rubric: f.rubric.trim(),
       });
+      if (!mountedRef.current) return;
       assistMsg.value = null;
       diffModal.value = { original: f.rubric, optimized: res.optimized ?? f.rubric };
     } catch (err) {
+      if (!mountedRef.current) return;
       assistMsg.value = { kind: 'error', text: `AI 优化失败：${err instanceof Error ? err.message : String(err)}` };
     } finally {
-      optimizing.value = false;
+      if (mountedRef.current) optimizing.value = false;
     }
   };
 
@@ -194,6 +200,7 @@ export function TaskFormView({ form, existingTask }: Props) {
           fieldName: '评分细则',
           content: rubric,
         });
+        if (!mountedRef.current) return;
         assistMsg.value = null;
         if (res && res.ok === false) {
           checkWarning.value = {
@@ -204,11 +211,13 @@ export function TaskFormView({ form, existingTask }: Props) {
           return;
         }
       } catch {
+        if (!mountedRef.current) return;
         assistMsg.value = null;
       } finally {
-        checking.value = false;
+        if (mountedRef.current) checking.value = false;
       }
     }
+    if (!mountedRef.current) return;
     await doSaveNow();
   };
 
@@ -575,9 +584,9 @@ export function TaskFormView({ form, existingTask }: Props) {
         <button class="btn primary grow" disabled={checking.value} onClick={() => void onSave()}>
           {checking.value ? '核查中…' : '保存并开始'}
         </button>
-        <button class="btn" onClick={() => startAdapt()}>重新适配</button>
+        <button class="btn" disabled={checking.value} onClick={() => startAdapt()}>重新适配</button>
         {existingTask && (
-          <button class="btn" onClick={() => { state.value = { view: 'ready', task: existingTask }; }}>返回</button>
+          <button class="btn" disabled={checking.value} onClick={() => { state.value = { view: 'ready', task: existingTask }; }}>返回</button>
         )}
       </div>
     </div>
