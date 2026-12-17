@@ -7,6 +7,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import type { AdapterConfig } from './adapters/adapter-config';
+import type { Rubric } from './judge/rubric';
 import type { ExamInfo, MajorInput, QuestionInfo } from './judge/task-info';
 
 export type Role = 'user' | 'admin';
@@ -122,6 +123,8 @@ export class GradingTask {
   @Column({ type: 'text', default: '' }) questionText!: string;
   @Column({ type: 'text', default: '' }) referenceAnswer!: string;
   @Column({ type: 'text', default: '' }) rubric!: string;
+  /** 结构化得分要点（docs/point-grading.md），null 表示沿用普通评分标准 */
+  @Column({ type: 'simple-json', nullable: true }) rubricPoints!: Rubric | null;
   @CreateDateColumn() createdAt!: Date;
   @UpdateDateColumn() updatedAt!: Date;
 }

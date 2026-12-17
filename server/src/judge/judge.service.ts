@@ -13,10 +13,11 @@ import { In, Repository } from 'typeorm';
 import { BillingService } from '../billing/billing.service';
 import { APP_CONFIG, AppConfig } from '../config';
 import { GradingTask, JudgeRecord } from '../entities';
-import type { UpsertTaskDto } from './judge.dto';
+import type { SaveRubricDto, UpsertTaskDto } from './judge.dto';
 import { FlagService } from '../flags/flag.service';
 import { GoldService } from './gold.service';
 import { ModelOutputError, ModelService } from './model.service';
+import { rubricBasisHash, validateRubric, type Rubric, type RubricRule } from './rubric';
 import {
   GradingInfo,
   TaskInfo,
@@ -88,7 +89,20 @@ export class JudgeService {
     });
     const structure = { exam, question, majorInput, ...flat, scoreStep: dto.scoreStep ?? 1 };
     if (existing) {
-      return toTaskInfo(await this.tasks.save(Object.assign(existing, structure)));
+      // 按 docs/point-grading.md 3.4 节：扩展 upsert 不覆盖已有 rubricPoints；
+      // 若修改了满分或步长，version + 1 并重新校验，不再合法时退回待确认。
+      const scaleChanged =
+        existing.maxScore !== structure.maxScore || existing.scoreStep !== structure.scoreStep;
+      let nextRubric = existing.rubricPoints ?? null;
+      if (nextRubric && scaleChanged) {
+        const err = validateRubric(nextRubric, structure.maxScore, structure.scoreStep);
+        nextRubric = {
+          ...nextRubric,
+          version: (nextRubric.version ?? 0) + 1,
+          ...(err ? { confirmedBy: null, confirmedAt: null } : {}),
+        };
+      }
+      return toTaskInfo(await this.tasks.save(Object.assign(existing, structure, { rubricPoints: nextRubric })));
     }
     return toTaskInfo(
       await this.tasks.save(
@@ -357,5 +371,178 @@ export class JudgeService {
         avgConfidence: summary?.avgConfidence == null ? null : Number(summary.avgConfidence),
       },
     };
+  }
+
+  // ---------- 结构化得分要点（docs/point-grading.md A 期） ----------
+
+  async draftRubric(userId: number, taskId: number): Promise<{ draft: Rubric }> {
+    const task = await this.taskEntity(userId, taskId);
+    if (!task.rubric?.trim() && !task.referenceAnswer?.trim() && !task.questionText?.trim()) {
+      throw new BadRequestException('请先填写题目、参考答案或评分标准后再生成得分要点');
+    }
+    const profile = await this.flags.get<string>('model_profile', userId);
+    const generated = await this.model.draftRubricPoints(task, profile);
+    const draft: Rubric = {
+      points: generated.points,
+      rule: generated.rule,
+      version: (task.rubricPoints?.version ?? 0) + 1,
+      basis: rubricBasisHash(task),
+      fromReference: generated.fromReference,
+      confirmedBy: null,
+      confirmedAt: null,
+    };
+    return { draft };
+  }
+
+  async saveRubric(userId: number, taskId: number, dto: SaveRubricDto): Promise<TaskInfo> {
+    const task = await this.taskEntity(userId, taskId);
+    const rule: RubricRule =
+      dto.rule.kind === 'best'
+        ? { kind: 'best', n: dto.rule.n ?? 1 }
+        : { kind: 'sum' };
+    const points = dto.points.map((p, idx) => ({
+      id: p.id.trim() || `p${idx + 1}`,
+      label: p.label.trim() || `要点${idx + 1}`,
+      text: p.text.trim(),
+      examples: p.examples.trim(),
+      score: Math.round(Number(p.score) * 100) / 100,
+      allowPartial: Boolean(p.allowPartial),
+    }));
+    const err = validateRubric({ points, rule }, task.maxScore, task.scoreStep);
+    if (err) throw new BadRequestException(err);
+
+    const rubricPoints: Rubric = {
+      points,
+      rule,
+      version: (task.rubricPoints?.version ?? 0) + 1,
+      basis: rubricBasisHash(task),
+      ...(dto.fromReference ? { fromReference: true } : {}),
+      confirmedBy: userId,
+      confirmedAt: new Date().toISOString(),
+    };
+    task.rubricPoints = rubricPoints;
+    return toTaskInfo(await this.tasks.save(task));
+  }
+
+  async clearRubric(userId: number, taskId: number): Promise<TaskInfo> {
+    const task = await this.taskEntity(userId, taskId);
+    task.rubricPoints = null;
+    return toTaskInfo(await this.tasks.save(task));
+  }
+
+  // ---------- 考情分析报告 ----------
+
+  async taskAnalytics(userId: number, taskId: number) {
+    const task = await this.taskEntity(userId, taskId);
+    const rows = await this.records.find({
+      where: { userId, taskId: task.id, status: 'done' },
+      order: { createdAt: 'DESC' },
+      take: 2000,
+    });
+
+    const total = rows.length;
+    const maxScore = task.maxScore;
+    let confirmed = 0;
+    let sumScore = 0;
+    let fullCount = 0;
+    let passCount = 0;
+    let lowCount = 0;
+    let driftSum = 0;
+    const bucketMap = new Map<number, number>();
+    const reasonMap = new Map<string, number>();
+
+    for (const r of rows) {
+      const aiScore = r.aiScore ?? 0;
+      const effectiveScore = r.finalScore ?? aiScore;
+      sumScore += effectiveScore;
+      if (r.confirmedAt) {
+        confirmed += 1;
+        driftSum += Math.abs(effectiveScore - aiScore);
+      }
+      if (effectiveScore >= maxScore - 1e-6) fullCount += 1;
+      if (maxScore > 0 && effectiveScore / maxScore >= 0.6 - 1e-6) passCount += 1;
+      if (maxScore > 0 && effectiveScore / maxScore < 0.3) lowCount += 1;
+      const key = Math.round(effectiveScore * 100) / 100;
+      bucketMap.set(key, (bucketMap.get(key) ?? 0) + 1);
+
+      if (effectiveScore < maxScore - 1e-6 && Array.isArray(r.reasons)) {
+        for (const raw of r.reasons) {
+          const text = typeof raw === 'string' ? raw.trim() : '';
+          if (!text) continue;
+          reasonMap.set(text, (reasonMap.get(text) ?? 0) + 1);
+        }
+      }
+    }
+
+    const distribution = [...bucketMap.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([score, count]) => ({
+        score,
+        count,
+        ratio: total > 0 ? Math.round((count / total) * 1000) / 1000 : 0,
+      }));
+
+    const topReasons = [...reasonMap.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([reason, count]) => ({ reason, count }));
+
+    return {
+      taskId: task.id,
+      examTitle: task.examTitle,
+      questionNo: task.questionNo,
+      subject: task.subject,
+      maxScore,
+      total,
+      confirmed,
+      avgScore: total > 0 ? Math.round((sumScore / total) * 100) / 100 : 0,
+      fullRate: total > 0 ? Math.round((fullCount / total) * 1000) / 1000 : 0,
+      passRate: total > 0 ? Math.round((passCount / total) * 1000) / 1000 : 0,
+      lowRate: total > 0 ? Math.round((lowCount / total) * 1000) / 1000 : 0,
+      avgDrift: confirmed > 0 ? Math.round((driftSum / confirmed) * 100) / 100 : null,
+      distribution,
+      topReasons,
+    };
+  }
+
+  async generateTaskAnalyticsReport(userId: number, taskId: number) {
+    const task = await this.taskEntity(userId, taskId);
+    const stats = await this.taskAnalytics(userId, taskId);
+    if (stats.total === 0) {
+      throw new BadRequestException('该题还没有已完成的评分记录，请先批改后再生成考情分析报告');
+    }
+    const rows = await this.records.find({
+      where: { userId, taskId: task.id, status: 'done' },
+      order: { aiScore: 'ASC' },
+      take: 10,
+    });
+    const lowScoreSamples = rows
+      .filter((r) => (r.finalScore ?? r.aiScore ?? 0) < task.maxScore)
+      .slice(0, 5)
+      .map((r) => ({
+        score: r.finalScore ?? r.aiScore ?? 0,
+        ocr: r.ocrText || '',
+        comment: r.comment || '',
+      }));
+    const profile = await this.flags.get<string>('model_profile', userId);
+    const report = await this.model.generateAnalyticsReport(
+      {
+        subject: task.subject,
+        examTitle: task.examTitle,
+        questionNo: task.questionNo,
+        questionType: task.questionType,
+        maxScore: task.maxScore,
+        questionText: task.questionText,
+        rubric: task.rubric,
+        total: stats.total,
+        avgScore: stats.avgScore,
+        fullRate: stats.fullRate,
+        passRate: stats.passRate,
+        topReasons: stats.topReasons,
+        lowScoreSamples,
+      },
+      profile,
+    );
+    return { stats, report };
   }
 }

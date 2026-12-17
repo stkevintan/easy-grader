@@ -1,5 +1,8 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsDefined,
   IsIn,
@@ -110,4 +113,34 @@ export class AssistCheckContentDto {
   @IsOptional() @IsString() @MaxLength(50) questionType?: string;
   @IsString() @Length(1, 50) fieldName!: string;
   @IsString() @Length(1, 8000) content!: string;
+}
+
+export class RubricPointDto {
+  @IsString() @Length(1, 32) id!: string;
+  @IsString() @MaxLength(32) label!: string;
+  @IsString() @Length(1, 500) text!: string;
+  @IsString() @MaxLength(500) examples!: string;
+  @Type(() => Number) @IsNumber() @Min(0.5) @Max(200) score!: number;
+  @IsBoolean() allowPartial!: boolean;
+}
+
+export class RubricRuleDto {
+  @IsIn(['sum', 'best']) kind!: 'sum' | 'best';
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(12) n?: number;
+}
+
+export class SaveRubricDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(12)
+  @ValidateNested({ each: true })
+  @Type(() => RubricPointDto)
+  points!: RubricPointDto[];
+
+  @IsDefined()
+  @ValidateNested()
+  @Type(() => RubricRuleDto)
+  rule!: RubricRuleDto;
+
+  @IsOptional() @IsBoolean() fromReference?: boolean;
 }
