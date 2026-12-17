@@ -54,6 +54,9 @@ export function AdaptView({ draft }: Props) {
   const applyLastDraft = () => {
     if (!lastDraft) return;
     const copy = JSON.parse(JSON.stringify(lastDraft)) as AdapterConfig;
+    delete d.tips;
+    delete d.maxScore;
+    delete d.confirm;
     Object.assign(d, copy);
     notice.value = { kind: 'ok', text: '已沿用上次引导配置，建议先点「试读一次」确认本页元素命中' };
     rerender();
@@ -174,7 +177,8 @@ export function AdaptView({ draft }: Props) {
       <label for="eg-exam-fixed">页面上没有考试名称？直接填写：</label>
       <input id="eg-exam-fixed" placeholder="例如：高二期中语文"
         value={d.examTitle.fixed ?? ''}
-        onInput={(e) => { d.examTitle.fixed = (e.target as HTMLInputElement).value.trim() || undefined; rerender(); }} />
+        onInput={(e) => { d.examTitle.fixed = (e.target as HTMLInputElement).value || undefined; rerender(); }}
+        onBlur={(e) => { d.examTitle.fixed = (e.target as HTMLInputElement).value.trim() || undefined; rerender(); }} />
       {recentExams.length > 0 && (
         <div class="preset-chips">
           {recentExams.slice(0, 5).map((t) => (
@@ -186,7 +190,8 @@ export function AdaptView({ draft }: Props) {
       <label for="eg-q-fixed">页面上没有题号？直接填写：</label>
       <input id="eg-q-fixed" placeholder="例如：17"
         value={d.questionNo.fixed ?? ''}
-        onInput={(e) => { d.questionNo.fixed = (e.target as HTMLInputElement).value.trim() || undefined; rerender(); }} />
+        onInput={(e) => { d.questionNo.fixed = (e.target as HTMLInputElement).value || undefined; rerender(); }}
+        onBlur={(e) => { d.questionNo.fixed = (e.target as HTMLInputElement).value.trim() || undefined; rerender(); }} />
       {recentQs.length > 0 && (
         <div class="preset-chips">
           {recentQs.slice(0, 6).map((q) => (

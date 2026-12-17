@@ -209,6 +209,8 @@ async function recordRecentTitles(exam?: string, qNo?: string, lastDraft?: Adapt
 }
 
 export async function saveDraft(draft: AdapterConfig) {
+  if (draft.examTitle.fixed !== undefined) draft.examTitle.fixed = draft.examTitle.fixed.trim() || undefined;
+  if (draft.questionNo.fixed !== undefined) draft.questionNo.fixed = draft.questionNo.fixed.trim() || undefined;
   try {
     const p = await bg<import('../../shared/protocol').Preset>({
       cmd: 'adapter.save',

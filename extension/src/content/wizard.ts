@@ -139,7 +139,7 @@ export async function pickScoreButtons(cfg: AdapterConfig): Promise<string | nul
 export async function testScoreAndJump(
   cfg: AdapterConfig,
   score: number,
-  maxScore = 10,
+  maxScore = Math.max(10, score),
   waitMs = 4000,
 ): Promise<{ ok: boolean; steps: string[] }> {
   const steps: string[] = [];
