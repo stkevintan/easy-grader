@@ -86,18 +86,8 @@ export function ReadyView({ task }: Props) {
           <span class="img-bar-title">答卷图像</span>
           {taskImageOpts.value.crop && <span class="chip on">已切题</span>}
           {taskImageOpts.value.stitch === 'horizontal' && <span class="chip on">横向拼接</span>}
-          {taskImageOpts.value.enhance && <span class="chip on">字迹增强</span>}
         </div>
         <div class="img-bar-actions">
-          <label class="mini-check">
-            <input
-              type="checkbox"
-              disabled={running}
-              checked={Boolean(taskImageOpts.value.enhance)}
-              onChange={(e) => void updateTaskImageOpts(task, { enhance: (e.target as HTMLInputElement).checked })}
-            />
-            <span>字迹增强</span>
-          </label>
           <button type="button" class="link" disabled={running} onClick={() => openCropPreview(task)}>
             预览 / 切题
           </button>
