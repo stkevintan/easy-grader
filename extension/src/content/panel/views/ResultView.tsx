@@ -102,7 +102,10 @@ function buildCanonicalRows(
   const savedById = new Map<string, TeacherPointAdjustment>();
   for (const sp of savedFinalPoints ?? []) {
     const rp = matchRubric(rubricList, sp.rubric);
-    if (!rp) continue;
+    if (!rp) {
+      if (sp.delta > 0) return [];
+      continue;
+    }
     if (sp.delta > rp.score + 1e-6 || (sp.level === 'full' && sp.delta > 0 && Math.abs(sp.delta - rp.score) > 1e-6)) {
       return [];
     }
