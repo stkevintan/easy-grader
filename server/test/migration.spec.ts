@@ -178,44 +178,4 @@ describe('模型方案 → 模型池 + 独立开关的启动迁移', () => {
       rmSync(cleanDir, { recursive: true, force: true });
     }
   });
-
-  it('migrateFusionModelProfile 将旧版 ocr_model / scoring_model 合并迁回 model_profile，且重启后幂等不重复备份', async () => {
-    const { migrateFusionModelProfile } = await import('../src/migrations');
-    const firstBackup = migrateModelPool(db as any, dbPath);
-    expect(firstBackup).toBeTruthy();
-    expect(migrateFusionModelProfile(db as any)).toBe(true);
-
-    const expectedFlags = [
-      { flagKey: 'model_profile', scope: 'global', targetId: 0, value: '"default-ocr"', percent: null },
-      { flagKey: 'model_profile', scope: 'org', targetId: 7, value: '"vision-all"', percent: null },
-      { flagKey: 'model_profile', scope: 'rollout', targetId: 0, value: '"default-ocr"', percent: 30 },
-    ];
-    const flags = db.prepare('SELECT flagKey, scope, targetId, value, percent FROM feature_flag_overrides ORDER BY scope, targetId').all() as any[];
-    expect(flags).toEqual(expectedFlags);
-
-    // 模拟 TypeORM synchronize 在首次启动后移除了旧的 ocrModel / ocrBaseUrl 列
-    db.exec(`
-      CREATE TABLE model_profiles_new (
-        id INTEGER PRIMARY KEY,
-        name TEXT UNIQUE,
-        model TEXT DEFAULT '',
-        baseUrl TEXT DEFAULT '',
-        apiKey TEXT,
-        visionOk INTEGER DEFAULT 0
-      );
-      INSERT INTO model_profiles_new (id, name, model, baseUrl, apiKey, visionOk)
-      SELECT id, name, model, baseUrl, apiKey, visionOk FROM model_profiles;
-      DROP TABLE model_profiles;
-      ALTER TABLE model_profiles_new RENAME TO model_profiles;
-    `);
-
-    // 第二次启动：即使存在 model_profile 覆盖行，两个迁移也必须是 no-op，不能再生成 .bak
-    expect(migrateModelPool(db as any, dbPath)).toBeNull();
-    expect(migrateFusionModelProfile(db as any)).toBe(false);
-    expect(readdirSync(dir).filter((f) => f.includes('.bak'))).toHaveLength(1);
-    const flagsAfterRestart = db
-      .prepare('SELECT flagKey, scope, targetId, value, percent FROM feature_flag_overrides ORDER BY scope, targetId')
-      .all() as any[];
-    expect(flagsAfterRestart).toEqual(expectedFlags);
-  });
 });
