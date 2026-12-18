@@ -30,6 +30,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const TRANSCRIPT = '作者通过回忆童年在外婆家度过的夏天，表达了对外婆的思念，以及对淳朴乡村生活的怀念。';
 const VERDICT = JSON.stringify({
+  ocr_text: TRANSCRIPT,
   points: [
     { rubric: '概括内容', level: 'full', delta: 3, quote: '回忆童年在外婆家度过的夏天' },
     { rubric: '情感', level: 'partial', delta: 2, quote: '表达了对外婆的思念' },
@@ -39,19 +40,13 @@ const VERDICT = JSON.stringify({
   comment: '内容完整，情感基本准确。',
 });
 
-// ---------- 本地假模型：按提示词区分转录 / 评分 ----------
+// ---------- 本地假模型（融合单阶段：直接返回含 ocr_text 与 points 的评分 JSON） ----------
 function startFakeModel() {
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (d) => (body += d));
     req.on('end', () => {
-      let prompt = '';
-      try {
-        const j = JSON.parse(body);
-        const c = j.messages?.[0]?.content;
-        prompt = Array.isArray(c) ? c.map((x) => x?.text ?? '').join('') : String(c ?? '');
-      } catch {}
-      const content = prompt.includes('逐字转录') ? TRANSCRIPT : VERDICT;
+      const content = VERDICT;
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
         JSON.stringify({

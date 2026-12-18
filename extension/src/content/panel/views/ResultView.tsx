@@ -85,23 +85,31 @@ function buildCanonicalRows(
   for (const p of aiPoints) {
     const rp = matchRubric(rubricList, p.rubric);
     if (!rp) continue;
-    // 服务端已对重复别名清零：同一规范 id 只保留第一条有效判定
-    if (!aiById.has(rp.id)) aiById.set(rp.id, p);
+    // 若缓存结果是在修改 rubric 分值前评出的（满档分值或得分与当前 rubric 冲突），降级为只读避免混用版本重算
+    if (p.delta > rp.score + 1e-6 || (p.level === 'full' && p.delta > 0 && Math.abs(p.delta - rp.score) > 1e-6)) {
+      return [];
+    }
+    // 服务端对同一规范 id 至多有一条 delta > 0 的有效计分项；若首条被清零（none/未验过），优先保留实际计分项
+    const prev = aiById.get(rp.id);
+    if (!prev || (prev.delta <= 0 && p.delta > 0)) aiById.set(rp.id, p);
   }
   const savedById = new Map<string, TeacherPointAdjustment>();
   for (const sp of savedFinalPoints ?? []) {
     const rp = matchRubric(rubricList, sp.rubric);
     if (!rp) continue;
+    if (sp.delta > rp.score + 1e-6 || (sp.level === 'full' && sp.delta > 0 && Math.abs(sp.delta - rp.score) > 1e-6)) {
+      return [];
+    }
     if (!savedById.has(rp.id)) savedById.set(rp.id, sp);
   }
   return rubricList.map((rp) => {
     const ai = aiById.get(rp.id);
-    const aiLevel: PointLevel = ai?.level ?? 'none';
     const aiDelta = ai ? Math.max(0, Math.min(rp.score, ai.delta)) : 0;
+    const aiLevel: PointLevel = aiDelta <= 0 ? 'none' : (ai?.level ?? 'none');
     const saved = savedById.get(rp.id);
-    const initialEdited: TeacherPointAdjustment = saved
-      ? { rubric: rp.id, level: saved.level, delta: Math.max(0, Math.min(rp.score, saved.delta)) }
-      : { rubric: rp.id, level: aiLevel, delta: aiDelta };
+    const savedDelta = saved ? Math.max(0, Math.min(rp.score, saved.delta)) : aiDelta;
+    const savedLevel: PointLevel = saved ? (savedDelta <= 0 ? 'none' : saved.level) : aiLevel;
+    const initialEdited: TeacherPointAdjustment = { rubric: rp.id, level: savedLevel, delta: savedDelta };
     return {
       rp,
       aiLevel,
