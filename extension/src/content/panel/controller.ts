@@ -137,7 +137,6 @@ export async function updateTaskImageOpts(task: TaskInfo, patch: Partial<TaskIma
     else delete next.crop;
   }
   if (!next.stitch || next.stitch === 'vertical') delete next.stitch;
-  if (!next.enhance) delete next.enhance;
   if (typeof next.boxIndex !== 'number' || !Number.isInteger(next.boxIndex) || next.boxIndex < 0) delete next.boxIndex;
 
   taskImageOpts.value = next;

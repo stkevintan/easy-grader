@@ -1,5 +1,5 @@
 /**
- * 答卷预览、拖拽框选切题、纵/横拼接切换、字迹去灰增强实时预览视图。
+ * 答卷预览、拖拽框选切题、纵/横拼接切换实时预览视图。
  * 框选坐标按归一化比例 [0, 1] 持久化，切到下一份同题答卷时自动复用。
  */
 import { h } from 'preact';
@@ -17,7 +17,6 @@ interface Props {
 export function CropPreviewView({ task }: Props) {
   const initial = taskImageOpts.value;
   const [stitch, setStitch] = useState<StitchDirection>(initial.stitch ?? 'vertical');
-  const [enhance, setEnhance] = useState<boolean>(Boolean(initial.enhance));
   const [crop, setCrop] = useState<CropRect | null>(normalizeCropRect(initial.crop));
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [imgCount, setImgCount] = useState<number>(1);
@@ -45,7 +44,7 @@ export function CropPreviewView({ task }: Props) {
     const gen = ++loadGenRef.current;
     setLoading(true);
     setErr(null);
-    void captureAnswerPreview(cfg.pics, { stitch, enhance })
+    void captureAnswerPreview(cfg.pics, { stitch })
       .then((res) => {
         if (!mountedRef.current || gen !== loadGenRef.current) return;
         setPreviewUrl(res.dataUrl);
@@ -57,7 +56,7 @@ export function CropPreviewView({ task }: Props) {
         setErr(e instanceof Error ? e.message : String(e));
         setLoading(false);
       });
-  }, [stitch, enhance]);
+  }, [stitch]);
 
   const toRel = (clientX: number, clientY: number) => {
     const box = stageRef.current?.getBoundingClientRect();
@@ -103,7 +102,6 @@ export function CropPreviewView({ task }: Props) {
       await updateTaskImageOpts(task, {
         crop: cleanCrop ?? undefined,
         stitch,
-        enhance,
       });
       if (!mountedRef.current) return;
       closeCropPreview(task);
@@ -117,7 +115,7 @@ export function CropPreviewView({ task }: Props) {
     setCrop(null);
     setSaving(true);
     try {
-      await updateTaskImageOpts(task, { crop: undefined, stitch, enhance });
+      await updateTaskImageOpts(task, { crop: undefined, stitch });
       if (!mountedRef.current) return;
       setNotice('info', '已还原初始全图');
     } finally {
@@ -154,16 +152,6 @@ export function CropPreviewView({ task }: Props) {
         </div>
         {imgCount <= 1 && <span class="muted" style="font-size:11px">单图时无差异</span>}
       </div>
-
-      <label class="crop-check">
-        <input
-          type="checkbox"
-          checked={enhance}
-          disabled={loading}
-          onChange={(e) => setEnhance((e.target as HTMLInputElement).checked)}
-        />
-        <span>手写字迹去灰与对比度增强（扫描偏灰/浅铅笔字建议开启）</span>
-      </label>
 
       {err ? (
         <div class="msg error" role="alert">{err}</div>
