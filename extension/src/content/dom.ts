@@ -178,9 +178,10 @@ export function groupSelector(sample: Element): string {
   let anc: Element | null = sample.parentElement;
   for (let depth = 0; anc && anc !== document.body && depth < 3; depth++, anc = anc.parentElement) {
     if (anc.id && !unstable(anc.id)) {
-      const sel = `#${cssEscape(anc.id)} ${self}`;
+      const idSel = `#${cssEscape(anc.id)}`;
+      const sel = `${idSel} ${self}`;
       try {
-        if (document.querySelectorAll(sel).length >= 2) return sel;
+        if (document.querySelectorAll(idSel).length >= 2 && document.querySelectorAll(sel).length >= 2) return sel;
       } catch { /* ignore */ }
     }
   }

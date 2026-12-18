@@ -46,15 +46,25 @@ export function readPaperInfo(cfg: AdapterConfig): PaperInfo {
  * 缩放后整图参与计算，任何一处笔迹变化都会反映到哈希里；1200x1600 的图约 0.3ms。
  * 读不到像素（跨域污染）时抛错，由调用方退回其他特征。
  */
-function pixelHash(source: CanvasImageSource, width: number, height: number): string {
-  const k = Math.min(1, 256 / Math.max(width, height));
-  const w = Math.max(1, Math.round(width * k));
-  const h = Math.max(1, Math.round(height * k));
+function pixelHash(
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+  crop?: { sx: number; sy: number; sw: number; sh: number },
+): string {
+  const sx = crop ? crop.sx : 0;
+  const sy = crop ? crop.sy : 0;
+  const sw = crop ? crop.sw : width;
+  const sh = crop ? crop.sh : height;
+  if (sw < 1 || sh < 1) return 'blank#loading';
+  const k = Math.min(1, 256 / Math.max(sw, sh));
+  const w = Math.max(1, Math.round(sw * k));
+  const h = Math.max(1, Math.round(sh * k));
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d', { willReadFrequently: true })!;
-  ctx.drawImage(source, 0, 0, w, h);
+  ctx.drawImage(source, sx, sy, sw, sh, 0, 0, w, h);
   const d = ctx.getImageData(0, 0, w, h).data;
   let hash = 0x811c9dc5;
   let first = -1;
@@ -94,28 +104,53 @@ export async function confirmUnchanged(cfg: AdapterConfig, expected: string, set
   }
 }
 
+/** 计算元素与视口选框相交部分在源图坐标中的裁剪区域 */
+function intersectCrop(
+  r: DOMRect,
+  vx1: number,
+  vy1: number,
+  vx2: number,
+  vy2: number,
+  srcW: number,
+  srcH: number,
+): { sx: number; sy: number; sw: number; sh: number } | undefined {
+  if (r.width <= 0 || r.height <= 0) return undefined;
+  const ix1 = Math.max(r.left, vx1);
+  const iy1 = Math.max(r.top, vy1);
+  const ix2 = Math.min(r.right, vx2);
+  const iy2 = Math.min(r.bottom, vy2);
+  if (ix2 <= ix1 || iy2 <= iy1) return undefined;
+  const sx = ((ix1 - r.left) / r.width) * srcW;
+  const sy = ((iy1 - r.top) / r.height) * srcH;
+  const sw = ((ix2 - ix1) / r.width) * srcW;
+  const sh = ((iy2 - iy1) / r.height) * srcH;
+  return { sx, sy, sw, sh };
+}
+
 /** 每张答卷图各自的指纹；找不到答卷时返回空数组 */
 export function fingerprintParts(cfg: AdapterConfig): string[] {
-  // 网页拖拽画框模式：优先对框内可见的 canvas / img 取指纹，确保切卷后能准确感知画面变化
+  // 网页拖拽画框模式：优先对框内可见的 canvas / img（仅相交子区域）取指纹，
+  // 过滤掉持久透明的批注覆盖层，无媒体元素时再检查框内 CSS 背景图。
   if (cfg.pics.type === 'region' && cfg.pics.rect) {
     const rect = cfg.pics.rect;
     const vx1 = rect.x * window.innerWidth;
     const vy1 = rect.y * window.innerHeight;
     const vx2 = (rect.x + rect.w) * window.innerWidth;
     const vy2 = (rect.y + rect.h) * window.innerHeight;
-    const inside = queryAll(['canvas, img'])
-      .filter(isVisible)
-      .filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.right > vx1 && r.left < vx2 && r.bottom > vy1 && r.top < vy2;
-      });
+    const intersects = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return r.right > vx1 && r.left < vx2 && r.bottom > vy1 && r.top < vy2;
+    };
+    const inside = queryAll(['canvas, img']).filter(isVisible).filter(intersects);
     if (inside.length > 0) {
-      return inside.map((el) => {
+      const parts = inside.map((el) => {
+        const r = el.getBoundingClientRect();
         if (el instanceof HTMLImageElement) {
           const src = el.currentSrc || el.src;
           if (!el.complete || !el.naturalWidth) return `${src}#loading`;
           try {
-            return `${src}#${pixelHash(el, el.naturalWidth, el.naturalHeight)}`;
+            const crop = intersectCrop(r, vx1, vy1, vx2, vy2, el.naturalWidth, el.naturalHeight);
+            return `${src}#${pixelHash(el, el.naturalWidth, el.naturalHeight, crop)}`;
           } catch {
             return src;
           }
@@ -124,12 +159,22 @@ export function fingerprintParts(cfg: AdapterConfig): string[] {
         const tainted = canvas.getAttribute('data-eg-src');
         if (!canvas.width || !canvas.height) return tainted ?? '';
         try {
-          return `${canvas.width}x${canvas.height}:${pixelHash(canvas, canvas.width, canvas.height)}`;
+          const crop = intersectCrop(r, vx1, vy1, vx2, vy2, canvas.width, canvas.height);
+          return `${canvas.width}x${canvas.height}:${pixelHash(canvas, canvas.width, canvas.height, crop)}`;
         } catch {
           return tainted ?? `${canvas.width}x${canvas.height}`;
         }
       });
+      // 若框内既有已画出的答卷图层，又有持久透明的批注画布（blank#loading），
+      // 忽略后者以免永久阻塞换卷检测；全部都空白/加载中时保留过渡态继续等待。
+      const settled = parts.filter((fp) => !isTransientFingerprint(fp));
+      return settled.length > 0 ? settled : parts;
     }
+    const bgUrls = Array.from(document.querySelectorAll<HTMLElement>('*'))
+      .filter((el) => el !== document.body && el !== document.documentElement && isVisible(el) && intersects(el))
+      .map((el) => backgroundUrl(el))
+      .filter((u): u is string => Boolean(u));
+    if (bgUrls.length > 0) return bgUrls;
   }
   let els: HTMLElement[];
   try {

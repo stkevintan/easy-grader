@@ -5,7 +5,7 @@
 import type { PicConfig, ViewportRect } from '../shared/adapter-config';
 import { bg, type TaskImageOptions } from '../shared/protocol';
 import { cropRectToPixels, enhanceHandwritingPixels, normalizeCropRect } from './image-ops';
-import { isVisible, queryAll } from './dom';
+import { isVisible, PANEL_HOST_ID, queryAll } from './dom';
 
 export class CaptureError extends Error {}
 
@@ -54,12 +54,27 @@ export function backgroundUrl(el: Element): string | null {
   return m ? m[1] : null;
 }
 
+/** 截屏前临时隐藏扩展面板宿主并在完成后恢复，避免浮窗遮挡答卷笔迹 */
+async function captureTabWithoutPanel(): Promise<HTMLImageElement> {
+  const host = document.getElementById(PANEL_HOST_ID);
+  const prev = host?.style.visibility;
+  if (host) {
+    host.style.visibility = 'hidden';
+    await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  }
+  try {
+    return await loadImage(await bg<string>({ cmd: 'tab.capture' }));
+  } finally {
+    if (host) host.style.visibility = prev ?? '';
+  }
+}
+
 /** 可见区截图后按元素位置裁剪 */
 async function fromRegion(el: Element): Promise<string> {
   el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   await new Promise((r) => setTimeout(r, 150));
   const rect = el.getBoundingClientRect();
-  const shot = await loadImage(await bg<string>({ cmd: 'tab.capture' }));
+  const shot = await captureTabWithoutPanel();
   const scale = shot.naturalWidth / window.innerWidth;
   const sx = Math.max(0, rect.left * scale);
   const sy = Math.max(0, rect.top * scale);
@@ -235,7 +250,7 @@ async function waitForPics(cfg: PicConfig, timeoutMs: number): Promise<HTMLEleme
 
 /** 按用户在网页上拖拽框选的视口归一化矩形直接截屏裁剪 */
 async function fromViewportRect(rect: ViewportRect): Promise<string> {
-  const shot = await loadImage(await bg<string>({ cmd: 'tab.capture' }));
+  const shot = await captureTabWithoutPanel();
   const sx = Math.max(0, Math.round(rect.x * shot.naturalWidth));
   const sy = Math.max(0, Math.round(rect.y * shot.naturalHeight));
   const sw = Math.min(shot.naturalWidth - sx, Math.round(rect.w * shot.naturalWidth));

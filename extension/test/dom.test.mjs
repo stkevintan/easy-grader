@@ -403,6 +403,56 @@ test('groupSelector：重复 id="canvas" 的多个容器能命中全部 canvas',
   assert.equal(t.wizard.countMatchedPics(baseCfg({ pics: { selectors: [sel], type: 'canvas', multiple: true } })), 2);
 });
 
+test('groupSelector：唯一外层 id（如 #app）不会越界吞掉无关同 class 元素', () => {
+  const { doc, t } = page(`
+    <div id="app">
+      <div class="board">
+        <button class="s">0</button>
+        <button class="s">1</button>
+      </div>
+      <button class="s">提交</button>
+    </div>
+  `);
+  const btn = doc.querySelector('.board button.s');
+  const sel = t.dom.groupSelector(btn);
+  assert.notEqual(sel, '#app button.s');
+  assert.equal(doc.querySelectorAll(sel).length, 2);
+});
+
+test('fingerprintParts (region + rect)：持久空白批注画布不阻塞换卷检测，且支持背景图换卷', () => {
+  const { doc, t } = page(`
+    <img id="ans" src="http://localhost/paper1.png" />
+    <img id="overlay" src="http://localhost/overlay.png" />
+  `);
+  const ans = doc.getElementById('ans');
+  const overlay = doc.getElementById('overlay');
+  fakeImg(ans);
+  // overlay 模拟未加载/持久空白的过渡图层（naturalWidth=0 → #loading）
+  Object.defineProperty(overlay, 'complete', { value: false, configurable: true });
+  Object.defineProperty(overlay, 'naturalWidth', { value: 0, configurable: true });
+  for (const el of [ans, overlay]) {
+    el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 500, width: 400, height: 400 });
+  }
+  const cfg = baseCfg({
+    pics: { selectors: ['body'], type: 'region', multiple: false, rect: { x: 0.05, y: 0.05, w: 0.8, h: 0.8 } },
+  });
+  const before = t.adapter.fingerprintParts(cfg);
+  assert.deepEqual([...before], ['http://localhost/paper1.png']);
+  ans.setAttribute('src', 'http://localhost/paper2.png');
+  const now = t.adapter.fingerprintParts(cfg);
+  assert.equal(t.adapter.changeState(before, now), 'full');
+
+  // 仅有 CSS 背景图时也能感知选区内背景图变化
+  const bgPage = page(`<div id="sheet" style="background-image:url('http://localhost/bg1.png')"></div>`);
+  const sheet = bgPage.doc.getElementById('sheet');
+  sheet.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 500, width: 400, height: 400 });
+  const bgBefore = bgPage.t.adapter.fingerprintParts(cfg);
+  assert.deepEqual([...bgBefore], ['http://localhost/bg1.png']);
+  sheet.style.backgroundImage = "url('http://localhost/bg2.png')";
+  const bgNow = bgPage.t.adapter.fingerprintParts(cfg);
+  assert.equal(bgPage.t.adapter.changeState(bgBefore, bgNow), 'full');
+});
+
 test('validateAdapterConfig：校验网页画框区域 pics.rect 的合法与非法范围', () => {
   const { t } = page('');
   const ok = baseCfg({ pics: { selectors: ['body'], type: 'region', multiple: false, rect: { x: 0.05, y: 0.1, w: 0.7, h: 0.6 } } });
