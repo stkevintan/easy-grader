@@ -428,9 +428,51 @@ export function changeState(before: string[], now: string[]): ChangeState {
   return changed === now.length ? 'full' : 'partial';
 }
 
-const POLL_MS = 200;
+const POLL_MS = 100;
 /** partial 状态需要保持不变这么久才接受，给逐张加载的平台留出时间 */
 const PARTIAL_SETTLE_MS = 2000;
+
+export type NextOrRejectResult =
+  | { kind: 'next' }
+  | { kind: 'rejected'; text: string }
+  | { kind: 'timeout' };
+
+/**
+ * 提交后同时监听「换卷完成」与「平台拒提提示（如分数不能为空）」：
+ * - 正常提交翻页时立刻返回 next，不再先干等 waitRejectChange 超时；
+ * - 未翻页且出现新的拒提提示时立刻返回 rejected。
+ */
+export async function waitForNextOrReject(
+  cfg: AdapterConfig,
+  before: string[],
+  rejectBefore: string | null,
+  signal?: AbortSignal,
+): Promise<NextOrRejectResult> {
+  const deadline = Date.now() + cfg.nextTimeoutMs;
+  let candidate = '';
+  let since = 0;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) return { kind: 'timeout' };
+    await sleep(POLL_MS);
+    if (signal?.aborted) return { kind: 'timeout' };
+    const rej = rejectText();
+    if (rej && rej !== rejectBefore) return { kind: 'rejected', text: rej };
+    const now = fingerprintParts(cfg);
+    const state = changeState(before, now);
+    if (state === 'none') {
+      candidate = '';
+      continue;
+    }
+    const joined = now.join('|');
+    if (joined !== candidate) {
+      candidate = joined;
+      since = Date.now();
+      continue;
+    }
+    if (state === 'full' || Date.now() - since >= PARTIAL_SETTLE_MS) return { kind: 'next' };
+  }
+  return { kind: 'timeout' };
+}
 
 /**
  * 轮询等待换卷完成。full 状态连续两次一致（图片已画完）即成功；
