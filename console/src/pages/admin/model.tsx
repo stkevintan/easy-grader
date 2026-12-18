@@ -20,7 +20,6 @@ const fmtTime = (s: string | null) => (s ? new Date(s).toLocaleString('zh-CN', {
 interface FlagsResp {
   models: string[];
   visionModels: string[];
-  ocrTwoPass?: boolean;
   flags: FlagDef[];
 }
 
@@ -99,41 +98,30 @@ export function AdminModelPage() {
     return String(g ? g.value : def?.default ?? 'default');
   };
 
-  const currentOcrDefault = globalFlagValue('ocr_model');
-  const currentScoringDefault = globalFlagValue('scoring_model');
-  const [ocrDraft, setOcrDraft] = useState(currentOcrDefault);
-  const [scoringDraft, setScoringDraft] = useState(currentScoringDefault);
+  const currentDefault = globalFlagValue('model_profile');
+  const [modelDraft, setModelDraft] = useState(currentDefault);
 
   useEffect(() => {
-    setOcrDraft(currentOcrDefault);
-    setScoringDraft(currentScoringDefault);
-  }, [currentOcrDefault, currentScoringDefault]);
+    setModelDraft(currentDefault);
+  }, [currentDefault]);
 
   const visionModels = f?.visionModels ?? d?.profiles.filter((p) => p.vision.ok).map((p) => p.name) ?? [];
-  const allModels = f?.models ?? d?.profiles.map((p) => p.name) ?? ['default'];
-  const ocrTwoPass = f?.ocrTwoPass ?? d?.fixed.ocrTwoPass ?? true;
-  const scoringModels = ocrTwoPass ? allModels : visionModels;
-  const effectiveOcrVisionOk = visionModels.includes(currentOcrDefault);
+  const effectiveVisionOk = visionModels.includes(currentDefault);
   const flagsReady = Boolean(f && !flagsQ.isError);
 
   const saveDefaults = async () => {
     setError(null);
     setNotice('');
     if (!flagsReady) return;
-    if (!visionModels.includes(ocrDraft)) {
-      setError(new Error('识图模型只能选择已通过视觉探测的模型'));
-      return;
-    }
-    if (!scoringModels.includes(scoringDraft)) {
-      setError(new Error(ocrTwoPass ? '请选择有效的评分模型' : '单阶段模式（OCR_TWO_PASS=false）下评分模型必须支持视觉'));
+    if (!visionModels.includes(modelDraft)) {
+      setError(new Error('全局默认模型只能选择已通过视觉探测的模型'));
       return;
     }
     setSavingDefaults(true);
     try {
-      await api('PUT', '/api/admin/flags/ocr_model', { scope: 'global', value: ocrDraft });
-      await api('PUT', '/api/admin/flags/scoring_model', { scope: 'global', value: scoringDraft });
+      await api('PUT', '/api/admin/flags/model_profile', { scope: 'global', value: modelDraft });
       await refresh();
-      setNotice(`已更新全局默认分配：识图「${ocrDraft}」，评分「${scoringDraft}」`);
+      setNotice(`已更新全局默认评分模型：「${modelDraft}」`);
     } catch (e) {
       setError(e);
     } finally {
@@ -260,16 +248,16 @@ export function AdminModelPage() {
     <div className="flex flex-col gap-3">
       <h1 className="text-lg font-semibold">模型</h1>
       <p className="text-sm text-slate-500">
-        这里维护可用的模型池，并为全局默认分别指定<b>识图模型</b>（答卷与题目识图，仅可选支持视觉的模型）和<b>评分模型</b>（纯文本评分，可选任意模型）。密钥只写不读。
+        这里维护可用的视觉模型池，并指定全局默认的<b>融合识图评分模型</b>（单次调用直接看图转写并逐点评分，仅可选已通过视觉探测的模型）。密钥只写不读。
       </p>
       {d && !d.profiles.find((p) => p.name === 'default')?.ready && (
         <p className="text-sm text-amber-600">
           <Tag kind="warn">默认模型不可用</Tag> 没配 API Key（或模型名/地址缺项），评分会走 mock，分数是假的。
         </p>
       )}
-      {d && f && !effectiveOcrVisionOk && (
+      {d && f && !effectiveVisionOk && (
         <p className="text-sm text-amber-600">
-          <Tag kind="warn">识图模型未校验</Tag> 当前全局默认识图模型「{currentOcrDefault}」尚未通过视觉探测，请点击「探测视觉」或切换为支持识图的模型。
+          <Tag kind="warn">默认模型未校验</Tag> 当前全局默认模型「{currentDefault}」尚未通过视觉探测，请点击「探测视觉」或切换为支持识图的模型。
         </p>
       )}
       {notice && <p className="text-sm text-green-600">{notice}</p>}
@@ -280,34 +268,18 @@ export function AdminModelPage() {
       {d && (
         <>
           <Card>
-            <h2 className="mb-2 font-medium">全局默认分配</h2>
+            <h2 className="mb-2 font-medium">全局默认模型</h2>
             <div className="flex flex-wrap items-end gap-3">
               <label className="flex flex-col gap-1 text-xs text-slate-600">
-                <span>识图模型（仅支持视觉）</span>
+                <span>融合识图评分模型（仅支持视觉）</span>
                 <select
                   className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
                   disabled={!flagsReady}
-                  value={visionModels.includes(ocrDraft) ? ocrDraft : ''}
-                  onChange={(e) => setOcrDraft(e.target.value)}
+                  value={visionModels.includes(modelDraft) ? modelDraft : ''}
+                  onChange={(e) => setModelDraft(e.target.value)}
                 >
-                  {!visionModels.includes(ocrDraft) && <option value="">（请选择支持识图的模型）</option>}
+                  {!visionModels.includes(modelDraft) && <option value="">（请选择支持识图的模型）</option>}
                   {visionModels.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-xs text-slate-600">
-                <span>{ocrTwoPass ? '评分模型（纯文本评分）' : '评分模型（单阶段需支持视觉）'}</span>
-                <select
-                  className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
-                  disabled={!flagsReady}
-                  value={scoringModels.includes(scoringDraft) ? scoringDraft : ''}
-                  onChange={(e) => setScoringDraft(e.target.value)}
-                >
-                  {!scoringModels.includes(scoringDraft) && <option value="">（请选择支持视觉的模型）</option>}
-                  {scoringModels.map((m) => (
                     <option key={m} value={m}>
                       {m}
                     </option>
@@ -316,14 +288,14 @@ export function AdminModelPage() {
               </label>
               <Button
                 variant="primary"
-                disabled={!flagsReady || savingDefaults || !visionModels.includes(ocrDraft) || !scoringModels.includes(scoringDraft)}
+                disabled={!flagsReady || savingDefaults || !visionModels.includes(modelDraft)}
                 onClick={saveDefaults}
               >
-                {savingDefaults ? '保存中…' : flagsQ.isLoading ? '加载分配中…' : '保存默认分配'}
+                {savingDefaults ? '保存中…' : flagsQ.isLoading ? '加载分配中…' : '保存默认模型'}
               </Button>
             </div>
             <p className="mt-2 text-xs text-slate-500">
-              各组织（Team）可到「组织」页单独指定识图和评分模型；按用户或按比例灰度可在「功能开关」页配置。
+              各组织（Team）可到「组织」页单独指定模型；按用户或按比例灰度可在「功能开关」页配置 `model_profile`。
             </p>
           </Card>
 
@@ -353,8 +325,7 @@ export function AdminModelPage() {
           </Card>
 
           <p className="text-xs text-slate-500">
-            两阶段（识图 + 评分）{d.fixed.ocrTwoPass ? '开' : '关'}；单张图片上限 {(d.fixed.maxImageBytes / 1024 / 1024).toFixed(1)} MB；重试{' '}
-            {d.fixed.maxRetries} 次、首次等待 {d.fixed.retryDelayMs} ms（这三项只能在环境变量里改）。
+            单张图片上限 {(d.fixed.maxImageBytes / 1024 / 1024).toFixed(1)} MB；重试 {d.fixed.maxRetries} 次、首次等待 {d.fixed.retryDelayMs} ms（这些项只能在环境变量里改）。
           </p>
         </>
       )}

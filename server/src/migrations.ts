@@ -217,3 +217,53 @@ export function migrateModelPool(db: RawDb, dbPath: string, now = new Date()): s
   log.log('模型池与功能开关迁移完成：已拆分旧分体识图模型并迁移 model_profile 覆盖');
   return backup;
 }
+
+/**
+ * 彻底收口为融合单阶段模型（0.4.3）：
+ * 若 feature_flag_overrides 里存在旧的 ocr_model / scoring_model 覆盖行，
+ * 合并迁回统一的 model_profile（同作用域优先取 ocr_model，因为它是已确认支持视觉的模型，
+ * 若无 ocr_model 则取 scoring_model），并清理旧行。
+ */
+export function migrateFusionModelProfile(db: RawDb): boolean {
+  if (!hasTable(db, 'feature_flag_overrides')) return false;
+  const rows = db
+    .prepare(
+      "SELECT flagKey, scope, targetId, value, percent, updatedBy, updatedAt FROM feature_flag_overrides WHERE flagKey IN ('ocr_model', 'scoring_model')",
+    )
+    .all() as Array<{
+    flagKey: string;
+    scope: string;
+    targetId: number;
+    value: string;
+    percent: number | null;
+    updatedBy: number | null;
+    updatedAt: string | null;
+  }>;
+  if (!rows.length) return false;
+
+  const log = new Logger('Migration');
+  const chosen = new Map<string, (typeof rows)[number]>();
+  for (const r of rows) {
+    const k = `${r.scope}:${r.targetId}`;
+    const prev = chosen.get(k);
+    if (!prev || r.flagKey === 'ocr_model') chosen.set(k, r);
+  }
+  db.exec('BEGIN');
+  try {
+    const insert = db.prepare(
+      `INSERT OR IGNORE INTO feature_flag_overrides
+        (flagKey, scope, targetId, value, percent, updatedBy, updatedAt)
+       VALUES ('model_profile', ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const r of chosen.values()) {
+      insert.run(r.scope, r.targetId, r.value, r.percent, r.updatedBy, r.updatedAt ?? new Date().toISOString());
+    }
+    db.exec("DELETE FROM feature_flag_overrides WHERE flagKey IN ('ocr_model', 'scoring_model')");
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  log.log('已将旧版 ocr_model / scoring_model 开关覆盖合并为融合模式 model_profile');
+  return true;
+}

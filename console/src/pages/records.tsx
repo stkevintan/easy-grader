@@ -50,6 +50,13 @@ export function RecordsPage() {
   );
 }
 
+const CORRECTION_LABELS: Record<string, string> = {
+  ocr_error: '识字错',
+  too_lenient: '给松了/套话',
+  too_strict: '扣严了',
+  other: '其他',
+};
+
 export function RecordDetailPage() {
   const { gradingId = '' } = useParams();
   const detail = useQuery({
@@ -69,6 +76,15 @@ export function RecordDetailPage() {
           <Item label="AI 分" value={r.status === 'done' ? `${r.score} / ${r.maxScore}` : '—'} />
           <Item label="最终分" value={r.modifiedScore != null ? String(r.modifiedScore) : '未确认'} />
           <Item label="偏差" value={drift != null ? drift.toFixed(2) : '—'} />
+          {r.correctionReason && (
+            <Item
+              label="改分原因"
+              value={
+                (CORRECTION_LABELS[r.correctionReason] ?? r.correctionReason) +
+                (r.correctionNote ? `（${r.correctionNote}）` : '')
+              }
+            />
+          )}
           <Item label="置信度" value={r.status === 'done' ? `${Math.round(r.confidence * 100)}%` : '—'} />
           <Item label="自动提交" value={r.isAuto ? '是' : '否'} />
           <Item label="模型" value={`${r.model || '—'}（${r.modelProfile}）`} />

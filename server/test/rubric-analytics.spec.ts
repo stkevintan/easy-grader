@@ -329,11 +329,13 @@ describe('Rubric A-phase & Exam Analytics e2e', () => {
         callCount += 1;
         let reply: string;
         if (callCount === 1) {
-          // 阶段1 OCR
-          reply = JSON.stringify({ studentAnswer: 'STUDENT_OCR_SECRET_XYZ', confidence: 'high' });
-        } else if (callCount === 2) {
-          // 阶段2 评分（使用 parseVerdict 真实读取的 reasons 数组）
-          reply = JSON.stringify({ score: 6, reasons: ['PER_ANSWER_REASON_SECRET_ABC'], confidence: 'high' });
+          // 融合评分（带 ocr_text 与 reasons）
+          reply = JSON.stringify({
+            ocr_text: 'STUDENT_OCR_SECRET_XYZ',
+            score: 6,
+            reasons: ['PER_ANSWER_REASON_SECRET_ABC'],
+            confidence: 0.85,
+          });
         } else {
           // 考情报告
           reply = JSON.stringify({
@@ -419,8 +421,8 @@ describe('Rubric A-phase & Exam Analytics e2e', () => {
         .expect(200);
       expect(reportRes.body.report.summary).toBe('整体偏中等。');
 
-      expect(capturedPrompts.length).toBe(3);
-      const reportPrompt = capturedPrompts[2];
+      expect(capturedPrompts.length).toBe(2);
+      const reportPrompt = capturedPrompts[1];
       expect(reportPrompt).toContain('得分分布');
       expect(reportPrompt).toContain('6 分：1 份');
       expect(reportPrompt).not.toContain('STUDENT_OCR_SECRET_XYZ');

@@ -178,4 +178,17 @@ describe('模型方案 → 模型池 + 独立开关的启动迁移', () => {
       rmSync(cleanDir, { recursive: true, force: true });
     }
   });
+
+  it('migrateFusionModelProfile 将旧版 ocr_model / scoring_model 合并迁回 model_profile', async () => {
+    const { migrateFusionModelProfile } = await import('../src/migrations');
+    migrateModelPool(db as any, dbPath);
+    migrateFusionModelProfile(db as any);
+    const flags = db.prepare('SELECT flagKey, scope, targetId, value, percent FROM feature_flag_overrides ORDER BY scope, targetId').all() as any[];
+    expect(flags.every((f) => f.flagKey === 'model_profile')).toBe(true);
+    expect(flags).toEqual([
+      { flagKey: 'model_profile', scope: 'global', targetId: 0, value: '"default-ocr"', percent: null },
+      { flagKey: 'model_profile', scope: 'org', targetId: 7, value: '"vision-all"', percent: null },
+      { flagKey: 'model_profile', scope: 'rollout', targetId: 0, value: '"default-ocr"', percent: 30 },
+    ]);
+  });
 });

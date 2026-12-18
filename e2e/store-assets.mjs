@@ -84,7 +84,6 @@ async function startAppServer(dataDir) {
       MODEL_NAME: 'deepseek-flash',
       MODEL_TIMEOUT_MS: '15000',
       MODEL_SAMPLE_COUNT: '1',
-      OCR_TWO_PASS: 'true',
       GOLD_ENABLED: 'false',
       SAVE_TRACES: 'false',
     },

@@ -1,11 +1,79 @@
 /** 评分结果视图 */
 import { h } from 'preact';
 import { useSignal } from '@preact/signals';
-import type { GradingInfo, TaskInfo } from '../../../shared/protocol';
+import {
+  CORRECTION_REASON_OPTIONS,
+  type CorrectionPayload,
+  type CorrectionReason,
+  type GradingInfo,
+  type PointLevel,
+  type RubricPoint,
+  type TaskInfo,
+  type TeacherPointAdjustment,
+  type VerdictPoint,
+} from '../../../shared/protocol';
 import { commitScore, confirmAndContinue, isAuto, openConsole, pauseAuto, regradeCurrent } from '../controller';
 import { autoPaused, committing, detectedBoxCount, lastImage, mode, notice, ocrKeywords, state, taskImageOpts } from '../store';
 
 const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(1);
+
+function snapToStep(raw: number, maxScore: number, step: number): number {
+  const s = step > 0 ? step : 1;
+  const clamped = Math.min(Math.max(raw, 0), maxScore);
+  return Math.round(Math.round(clamped / s) * s * 100) / 100;
+}
+
+function matchRubric(rubricPoints: RubricPoint[] | undefined, key: string): RubricPoint | undefined {
+  if (!rubricPoints?.length) return undefined;
+  const k = key.trim();
+  const lk = k.toLowerCase();
+  return (
+    rubricPoints.find((rp) => rp.id.trim() === k) ??
+    rubricPoints.find((rp) => rp.label.trim() === k) ??
+    rubricPoints.find((rp) => rp.id.trim().toLowerCase() === lk) ??
+    rubricPoints.find((rp) => rp.label.trim().toLowerCase() === lk)
+  );
+}
+
+function pointFullScore(p: VerdictPoint, rp: RubricPoint | undefined, totalPoints: number, maxScore: number, step: number): number {
+  if (rp) return rp.score;
+  if (p.level === 'full' && p.delta > 0) return p.delta;
+  if (p.level === 'partial' && p.delta > 0) return Math.min(maxScore, snapToStep(p.delta * 2, maxScore, step));
+  return Math.max(step, snapToStep(maxScore / Math.max(totalPoints, 1), maxScore, step));
+}
+
+function pointAllowPartial(rp: RubricPoint | undefined, fullScore: number, step: number): boolean {
+  const s = step > 0 ? step : 1;
+  if (fullScore <= s) return false;
+  return rp ? rp.allowPartial : true;
+}
+
+function deltaForLevel(level: PointLevel, fullScore: number, step: number): number {
+  if (level === 'none') return 0;
+  if (level === 'full') return fullScore;
+  const s = step > 0 ? step : 1;
+  const maxPartial = Math.max(s, Math.round((fullScore - s) * 100) / 100);
+  return Math.max(s, snapToStep(fullScore / 2, maxPartial, s));
+}
+
+function computeTotalFromPoints(
+  points: TeacherPointAdjustment[],
+  task: TaskInfo,
+  maxScore: number,
+): number {
+  const confirmed = task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
+  const deltas = points.map((p) => Math.max(0, p.delta));
+  let raw: number;
+  if (confirmed && confirmed.rule.kind === 'best') {
+    raw = [...deltas]
+      .sort((a, b) => b - a)
+      .slice(0, confirmed.rule.n)
+      .reduce((s, d) => s + d, 0);
+  } else {
+    raw = deltas.reduce((s, d) => s + d, 0);
+  }
+  return snapToStep(raw, maxScore, task.scoreStep);
+}
 
 interface Props {
   task: TaskInfo;
@@ -16,6 +84,13 @@ export function ResultView({ task, result: r }: Props) {
   const score = useSignal(String(r.score));
   const localBusy = useSignal(false);
   const imgExpanded = useSignal(false);
+  const aiPoints = r.points ?? [];
+  const editedPoints = useSignal<TeacherPointAdjustment[]>(
+    aiPoints.map((p) => ({ rubric: p.rubric, level: p.level, delta: p.delta })),
+  );
+  const pointsTouched = useSignal(false);
+  const correctionReason = useSignal<CorrectionReason | null>(r.correctionReason ?? null);
+  const correctionNote = useSignal(r.correctionNote ?? '');
   // 全自动循环自己发起的提交也算忙：按钮和 Enter 都不能再提交一次
   const busy = { get value() { return localBusy.value || committing.value; } };
   const autoRunning = isAuto.value;
@@ -25,7 +100,33 @@ export function ResultView({ task, result: r }: Props) {
   // 识别文字默认显示，过长时只露前几行，可展开
   const ocrOpen = useSignal(false);
   const ocrLong = !!r.ocr && (r.ocr.length > 120 || r.ocr.split('\n').length > 4);
-  const manuallyEdited = Number(score.value) !== r.score;
+  const manuallyEdited = Number(score.value) !== r.score || pointsTouched.value;
+  const rubricList = task.rubricPoints?.confirmedAt ? task.rubricPoints.points : undefined;
+
+  const setPointLevel = (idx: number, level: PointLevel) => {
+    if (autoRunning || busy.value) return;
+    const p = aiPoints[idx];
+    if (!p) return;
+    const rp = matchRubric(rubricList, p.rubric);
+    const full = pointFullScore(p, rp, aiPoints.length, r.maxScore, task.scoreStep);
+    const delta = deltaForLevel(level, full, task.scoreStep);
+    const next = editedPoints.value.map((item, i) => (i === idx ? { ...item, level, delta } : item));
+    editedPoints.value = next;
+    pointsTouched.value = next.some((item, i) => item.level !== aiPoints[i]?.level || item.delta !== aiPoints[i]?.delta);
+    score.value = String(computeTotalFromPoints(next, task, r.maxScore));
+  };
+
+  const buildCorrection = (finalScore: number): CorrectionPayload | undefined => {
+    const scoreChanged = finalScore !== r.score;
+    const hasReason = correctionReason.value !== null;
+    const note = correctionNote.value.trim();
+    if (!scoreChanged && !pointsTouched.value && !hasReason && !note) return undefined;
+    return {
+      ...(hasReason ? { correctionReason: correctionReason.value! } : {}),
+      ...(note ? { correctionNote: note } : {}),
+      ...(pointsTouched.value ? { finalPoints: editedPoints.value } : {}),
+    };
+  };
 
   const parsed = (): number | null => {
     const v = Number(score.value);
@@ -36,15 +137,15 @@ export function ResultView({ task, result: r }: Props) {
     return v;
   };
 
-  const run = async (fn: (v: number) => Promise<unknown>) => {
+  const run = async (fn: (v: number, corr?: CorrectionPayload) => Promise<unknown>) => {
     if (busy.value) return;
     const v = parsed();
     if (v === null) return;
     localBusy.value = true;
-    try { await fn(v); } finally { localBusy.value = false; }
+    try { await fn(v, buildCorrection(v)); } finally { localBusy.value = false; }
   };
 
-  const primary = () => run((v) => paused ? confirmAndContinue(v) : commitScore(v, true, false));
+  const primary = () => run((v, corr) => paused ? confirmAndContinue(v, corr) : commitScore(v, true, false, undefined, corr));
   const discard = () => {
     notice.value = null;
     state.value = { view: 'ready', task };
@@ -53,10 +154,11 @@ export function ResultView({ task, result: r }: Props) {
   return (
     <div
       onKeyDown={(e) => {
-        // Esc 放弃；只在分数输入框按 Enter 且非输入法合成时等同主按钮
+        // Esc 放弃；在分数输入框或改分备注框按 Enter 且非输入法合成时等同主按钮
         // 提交进行中忽略 Esc：否则看起来放弃了，实际分数仍可能被写入提交
         if (e.key === 'Escape') { e.preventDefault(); if (!busy.value) discard(); return; }
-        if (e.key === 'Enter' && !e.isComposing && (e.target as HTMLElement).id === 'eg-score-input') {
+        const tid = (e.target as HTMLElement).id;
+        if (e.key === 'Enter' && !e.isComposing && (tid === 'eg-score-input' || tid === 'eg-corr-note')) {
           e.preventDefault();
           void primary();
         }
@@ -79,6 +181,89 @@ export function ResultView({ task, result: r }: Props) {
         </span>
         <button type="button" class="link" title="在控制台查看这次评分的详情" onClick={() => void openConsole(`/records/${encodeURIComponent(r.gradingId)}`)}>详情</button>
       </div>
+      {manuallyEdited && !autoRunning && (
+        <div class="corr-box">
+          <div class="corr-head">改分原因（可选，点一下即记录，不阻断提交）</div>
+          <div class="preset-chips">
+            {CORRECTION_REASON_OPTIONS.map((opt) => {
+              const on = correctionReason.value === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  class={`chip${on ? ' on' : ''}`}
+                  disabled={busy.value}
+                  onClick={() => { correctionReason.value = on ? null : opt.value; }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          {correctionReason.value === 'other' && (
+            <input
+              id="eg-corr-note"
+              class="corr-note"
+              type="text"
+              maxLength={200}
+              disabled={busy.value}
+              placeholder="一句话补充原因（可选，Enter 直接提交）"
+              value={correctionNote.value}
+              onInput={(e) => { correctionNote.value = (e.target as HTMLInputElement).value; }}
+            />
+          )}
+        </div>
+      )}
+      {aiPoints.length > 0 && (
+        <div class="points-box">
+          {aiPoints.map((p, idx) => {
+            const cur = editedPoints.value[idx] ?? { rubric: p.rubric, level: p.level, delta: p.delta };
+            const rp = matchRubric(rubricList, p.rubric);
+            const full = pointFullScore(p, rp, aiPoints.length, r.maxScore, task.scoreStep);
+            const allowPartial = pointAllowPartial(rp, full, task.scoreStep);
+            const changed = cur.level !== p.level || cur.delta !== p.delta;
+            const title = rp?.label ? `${rp.label}（${p.rubric}）` : (p.rubric || `要点${idx + 1}`);
+            return (
+              <div key={`${p.rubric}-${idx}`} class={`point-item${changed ? ' edited' : ''}`}>
+                <div class="point-top">
+                  <span class="point-title" title={rp?.text || title}>
+                    {title}
+                    <span class="point-delta">{fmt(cur.delta)}/{fmt(full)}分</span>
+                  </span>
+                  <div class="lvl-group" role="group" aria-label={`${title}档位`}>
+                    <button
+                      type="button"
+                      class={`lvl-btn${cur.level === 'none' ? ' on none' : ''}`}
+                      disabled={autoRunning || busy.value}
+                      onClick={() => setPointLevel(idx, 'none')}
+                    >0</button>
+                    {allowPartial && (
+                      <button
+                        type="button"
+                        class={`lvl-btn${cur.level === 'partial' ? ' on partial' : ''}`}
+                        disabled={autoRunning || busy.value}
+                        onClick={() => setPointLevel(idx, 'partial')}
+                      >半</button>
+                    )}
+                    <button
+                      type="button"
+                      class={`lvl-btn${cur.level === 'full' ? ' on full' : ''}`}
+                      disabled={autoRunning || busy.value}
+                      onClick={() => setPointLevel(idx, 'full')}
+                    >满</button>
+                  </div>
+                </div>
+                {(p.quote || (p.missing && p.missing !== '无')) && (
+                  <div class="point-meta">
+                    {p.quote && <div class="point-quote">引：「{p.quote}」</div>}
+                    {p.missing && p.missing !== '无' && <div class="point-missing">缺：{p.missing}</div>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
       {detectedBoxCount.value > 1 && (
         <div class="msg info">
           一页多题：当前写入目标为 <b>第 {(taskImageOpts.value.boxIndex ?? 0) + 1} / {detectedBoxCount.value} 个给分框</b>
@@ -148,7 +333,7 @@ export function ResultView({ task, result: r }: Props) {
         <button class="btn primary grow" disabled={busy.value || autoRunning} onClick={() => void primary()}>
           {paused ? '确认并继续自动' : '写入并提交'}
         </button>
-        <button class="btn" disabled={busy.value || autoRunning} onClick={() => void run((v) => commitScore(v, false, false))}>只写入</button>
+        <button class="btn" disabled={busy.value || autoRunning} onClick={() => void run((v, corr) => commitScore(v, false, false, undefined, corr))}>只写入</button>
         <button class="btn" disabled={busy.value || autoRunning} onClick={() => void regradeCurrent(manuallyEdited)}>重评</button>
         <button class="btn" disabled={busy.value} onClick={discard}>放弃</button>
       </div>

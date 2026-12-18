@@ -18,6 +18,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { CORRECTION_REASONS, type CorrectionReason } from './correction';
 
 export const SUBJECTS = ['语文', '数学', '英语', '历史', '地理', '道德与法治', '政治', '物理', '化学', '生物', '其他'];
 
@@ -79,9 +80,24 @@ export class JudgeDto {
   @IsOptional() @IsString() @MaxLength(500) keywords?: string;
 }
 
+export class TeacherPointAdjustmentDto {
+  @IsString() @Length(1, 32) rubric!: string;
+  @IsIn(['none', 'partial', 'full']) level!: 'none' | 'partial' | 'full';
+  @Type(() => Number) @IsNumber() @Min(0) @Max(200) delta!: number;
+}
+
 export class ConfirmDto {
   @Type(() => Number) @IsNumber() @Min(0) @Max(200) modifiedScore!: number;
   @IsOptional() @IsBoolean() isAuto?: boolean;
+  @IsOptional() @IsIn(CORRECTION_REASONS) correctionReason?: CorrectionReason;
+  @IsOptional() @IsString() @MaxLength(200) correctionNote?: string;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(12)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => TeacherPointAdjustmentDto)
+  finalPoints?: TeacherPointAdjustmentDto[];
 }
 
 export class ListQuery {
