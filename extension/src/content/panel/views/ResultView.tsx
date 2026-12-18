@@ -175,13 +175,13 @@ export function ResultView({ task, result: r }: Props) {
 
   const buildCorrection = (finalScore: number): CorrectionPayload | undefined => {
     const scoreChanged = finalScore !== r.score;
-    const hasReason = correctionReason.value !== null;
-    const note = correctionNote.value.trim();
     const pointsConsistent =
       pointsTouched.value &&
       canonicalRows.length > 0 &&
       finalScore === computeTotalFromPoints(editedPoints.value, task, r.maxScore);
-    if (!scoreChanged && !pointsConsistent && !hasReason && !note) return undefined;
+    if (!scoreChanged && !pointsConsistent) return undefined;
+    const hasReason = correctionReason.value !== null;
+    const note = correctionReason.value === 'other' ? correctionNote.value.trim() : '';
     return {
       ...(hasReason ? { correctionReason: correctionReason.value! } : {}),
       ...(note ? { correctionNote: note } : {}),

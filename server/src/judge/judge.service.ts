@@ -20,7 +20,7 @@ import { FlagService } from '../flags/flag.service';
 import { type CorrectionReason, type TeacherPointAdjustment } from './correction';
 import { GoldService } from './gold.service';
 import { ModelOutputError, ModelService } from './model.service';
-import { rubricBasisHash, validateRubric, type Rubric, type RubricRule } from './rubric';
+import { rubricBasisHash, scoreFromPoints, validateRubric, type Rubric, type RubricRule } from './rubric';
 import {
   GradingInfo,
   TaskInfo,
@@ -299,13 +299,37 @@ export class JudgeService {
       r.finalPoints = null;
     } else {
       const note = correction?.correctionNote?.trim().slice(0, 200) ?? '';
-      const pts = correction?.finalPoints?.length
-        ? correction.finalPoints.map((p) => ({
+      let pts: TeacherPointAdjustment[] | null = null;
+      if (correction?.finalPoints?.length) {
+        const confirmed = task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
+        if (confirmed) {
+          const byId = new Map(confirmed.points.map((rp) => [rp.id, rp]));
+          const pointScores: Record<string, number> = {};
+          const normalized: TeacherPointAdjustment[] = [];
+          for (const p of correction.finalPoints) {
+            const key = p.rubric.trim().slice(0, 32);
+            const rp = byId.get(key);
+            if (!rp) throw new BadRequestException(`未知采分点：${key}`);
+            const d = Number(p.delta);
+            if (!Number.isFinite(d) || d < 0 || d > rp.score + 1e-6) {
+              throw new BadRequestException(`采分点 ${key} 分值超出范围`);
+            }
+            pointScores[rp.id] = d;
+            normalized.push({ rubric: rp.id, level: p.level, delta: d });
+          }
+          const expected = scoreFromPoints(confirmed, pointScores, task.maxScore, task.scoreStep);
+          if (Math.abs(expected - modifiedScore) > 1e-6) {
+            throw new BadRequestException('逐点得分汇总与最终分数不一致');
+          }
+          pts = normalized;
+        } else {
+          pts = correction.finalPoints.map((p) => ({
             rubric: p.rubric.trim().slice(0, 32),
             level: p.level,
-            delta: Math.min(Math.max(Number(p.delta), 0), task.maxScore),
-          }))
-        : null;
+            delta: Math.max(Number(p.delta), 0),
+          }));
+        }
+      }
       r.correctionReason = correction?.correctionReason ?? null;
       r.correctionNote = note;
       r.finalPoints = pts;

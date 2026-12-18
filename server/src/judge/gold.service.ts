@@ -29,15 +29,22 @@ function summarizePointCorrections(
   if (!finalPoints?.length) return [];
   const byRubric = new Map<string, VerdictPoint>();
   for (const p of aiPoints ?? []) {
-    if (p.rubric) byRubric.set(p.rubric, p);
+    if (!p.rubric) continue;
+    const existing = byRubric.get(p.rubric);
+    if (!existing || (existing.delta <= 0 && p.delta > 0)) byRubric.set(p.rubric, p);
   }
   const diffs: string[] = [];
   for (const fp of finalPoints) {
     const prev = byRubric.get(fp.rubric);
     if (!prev) {
-      diffs.push(`${fp.rubric}→${LEVEL_ZH[fp.level] ?? fp.level}(${fp.delta}分)`);
-    } else if (prev.level !== fp.level || prev.delta !== fp.delta) {
-      diffs.push(`${fp.rubric}: ${LEVEL_ZH[prev.level] ?? prev.level}→${LEVEL_ZH[fp.level] ?? fp.level}(${fp.delta}分)`);
+      if (fp.level !== 'none' || fp.delta > 0) {
+        diffs.push(`${fp.rubric}→${LEVEL_ZH[fp.level] ?? fp.level}(${fp.delta}分)`);
+      }
+      continue;
+    }
+    const prevLevel = prev.delta <= 0 ? 'none' : prev.level;
+    if (prevLevel !== fp.level || prev.delta !== fp.delta) {
+      diffs.push(`${fp.rubric}: ${LEVEL_ZH[prevLevel] ?? prevLevel}→${LEVEL_ZH[fp.level] ?? fp.level}(${fp.delta}分)`);
     }
   }
   return diffs.slice(0, 6);
