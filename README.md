@@ -122,7 +122,7 @@ MODEL_NAME=qwen-vl-max
 
 - 转录阶段要求看不清的字写 □，禁止按常识或上下文补全；如果整页没有手写内容，直接返回 0 分，不再调用第二次。
 - 最终展示和入库的识别文字来自第一阶段，第二阶段的 `ocr_text` 会被忽略。
-- 评分阶段默认 `SCORE_WITH_IMAGE=false`，不再把图片发给模型，学生作答只以转录文字为准，从机制上杜绝“重新读图又编出一个得分点”。需要模型参考卷面版式时改回 `true`。
+- 两阶段模式下评分阶段固定不发图，学生作答只以第一阶段转录文字为准，从机制上杜绝“重新读图又编出一个得分点”，也支持视觉模型转录 + 纯文本模型打分的组合。
 - 模型必须逐点输出 `points`：每个标准点的 level（full / partial / none）、得分 delta 和 quote。quote 必须能在转录文字里找到连续原文，找不到就把该点得分清零，并在理由里注明“未采信”。总分由各点 delta 相加后取整、夹到满分，不让模型自己心算。引用校验会忽略空白、标点和序号，也会忽略转录里「（划掉：…）」的标注；划掉内容本身仍保留。
 - 评分提示词明确「要点句」是得分单位：学生答出要点句指向的措施或方向即算答出，解释里的具体例子、效果和措辞不要求全部出现；评分标准里用“如……”举的典型事例，同样是判断该点是否答出的依据。只有笼统沾边或只答出一半才给 partial。这条规则是按下面 OCR 对照实验的结果加上的。
 - `MODEL_SAMPLE_COUNT` 控制评分阶段并行采样次数（默认 1，`.env` 里建议 3）。多次采样取中位数，分差大于 0 时降低置信度，面板会显示「多次评分：4 / 4 / 6（不一致，请重点核对）」。
@@ -326,7 +326,7 @@ command="/usr/local/bin/easy-grader-remote",restrict ssh-ed25519 AAAA...
 
 扩展在登录、打开面板、开启全自动前和全自动每一份之前读开关（后台缓存 5 分钟，面板开着时每 5 分钟刷新）。拉取失败用上次的缓存；从没拉到过时按保守取值，全自动不可用。服务端每个进程缓存 10 秒。
 
-模型方案在 `MODEL_PROFILES` 里定义，是一个 JSON 对象，每个方案覆盖 `MODEL_*` 的一部分字段（`baseUrl`、`apiKey`、`name`、`timeoutMs`、`temperature`、`maxTokens`、`reasoningEffort`、`scoreWithImage`、`sampleCount`），没写的沿用 `MODEL_*`（`timeoutMs` 最多 60000，保证重试也能在扩展的评分期限内完成）：
+模型方案在 `MODEL_PROFILES` 里定义，是一个 JSON 对象，每个方案覆盖 `MODEL_*` 的一部分字段（`baseUrl`、`apiKey`、`name`、`ocrModel`、`ocrBaseUrl`、`ocrApiKey`、`timeoutMs`、`temperature`、`maxTokens`、`reasoningEffort`、`ocrReasoningEffort`、`sampleCount`），没写的沿用 `MODEL_*`（`timeoutMs` 最多 60000，保证重试也能在扩展的评分期限内完成）：
 
 ```bash
 MODEL_PROFILES='{"qwen-max":{"name":"qwen-vl-max","sampleCount":3},"fast":{"reasoningEffort":"none"}}'

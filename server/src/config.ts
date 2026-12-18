@@ -122,6 +122,8 @@ export function parseModelProfiles(raw: string | undefined): Record<string, Part
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`MODEL_PROFILES.${name} 必须是对象`);
     const p: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      // 兼容已移除的 scoreWithImage 字段，避免老配置升级后启动报错
+      if (k === 'scoreWithImage') continue;
       const want = Object.hasOwn(PROFILE_KEYS, k) ? PROFILE_KEYS[k] : undefined;
       if (!want) throw new Error(`MODEL_PROFILES.${name} 不支持字段 ${k}`);
       if (typeof x !== want || (want === 'number' && !Number.isFinite(x))) throw new Error(`MODEL_PROFILES.${name}.${k} 应为 ${want}`);

@@ -232,7 +232,7 @@ export function AdminModelPage() {
     <div className="flex flex-col gap-3">
       <h1 className="text-lg font-semibold">模型</h1>
       <p className="text-sm text-slate-500">
-        可以配多个方案：<code>default</code> 是默认模型，其他方案名填进功能开关 <code>model_profile</code> 就能分给部分用户。每个方案也可单独指定识图模型（留空沿用主模型）；若指定了识图模型并关闭「打分阶段发图」，主模型可用纯文本模型，保存前仅校验识图模型读图能力。密钥只写不读。
+        可以配多个方案：<code>default</code> 是默认模型，其他方案名填进功能开关 <code>model_profile</code> 就能分给部分用户。每个方案也可单独指定识图模型（留空沿用主模型）；两阶段模式下打分阶段固定纯文本，指定独立识图模型后主模型可直接用纯文本模型，保存前仅校验识图模型读图能力。密钥只写不读。
       </p>
       {d && !d.profiles.find((p) => p.name === 'default')?.ready && (
         <p className="text-sm text-amber-600">
