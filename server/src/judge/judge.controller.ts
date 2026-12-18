@@ -86,8 +86,17 @@ export class JudgeController {
 
   /** 清除结构化得分要点（恢复普通评分模式） */
   @Delete('tasks/:id/rubric')
-  clearRubric(@CurrentUser() u: AuthUser, @Param('id', ParseIntPipe) id: number) {
-    return this.judge.clearRubric(u.id, id);
+  clearRubric(
+    @CurrentUser() u: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('expectedVersion') expectedVersion?: string,
+  ) {
+    let ver: number | undefined;
+    if (expectedVersion !== undefined && expectedVersion !== '') {
+      ver = Number(expectedVersion);
+      if (!Number.isInteger(ver) || ver < 0) throw new BadRequestException('expectedVersion 必须是非负整数');
+    }
+    return this.judge.clearRubric(u.id, id, ver);
   }
 
   /** 控制台考情分析：单题得分分布与高频扣分原因 */

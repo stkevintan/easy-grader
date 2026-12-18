@@ -43,6 +43,8 @@ export interface TaskInfo {
   question: QuestionInfo;
   majorInput: MajorInput;
   rubricPoints?: Rubric | null;
+  /** 单调递增的要点修订号（无要点时也返回，供乐观锁校验） */
+  rubricVersion: number;
   /** 当前任务依据文本的哈希（供控制台提交要点时防并发覆盖） */
   rubricBasis?: string;
   /** 评分标准/题目文本相较生成要点时是否已变动 */
@@ -91,6 +93,7 @@ export function toTaskInfo(t: GradingTask): TaskInfo {
     score: Number(question.content.score),
   };
   const rubricPoints = t.rubricPoints ?? null;
+  const rubricVersion = Math.max(t.rubricVersion ?? 0, rubricPoints?.version ?? 0);
   const rubricBasis = rubricBasisHash(t);
   const rubricBasisChanged = rubricPoints ? rubricPoints.basis !== rubricBasis : false;
   return {
@@ -106,6 +109,7 @@ export function toTaskInfo(t: GradingTask): TaskInfo {
     },
     majorInput,
     rubricPoints,
+    rubricVersion,
     rubricBasis,
     rubricBasisChanged,
   };

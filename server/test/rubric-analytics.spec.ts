@@ -1,6 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import request from 'supertest';
+import { createServer, type Server } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -197,22 +198,48 @@ describe('Rubric A-phase & Exam Analytics e2e', () => {
       .send({ points: drafted.body.draft.points, rule: drafted.body.draft.rule, basis: '00000000deadbeef' })
       .expect(409);
 
-    // 清除要点后再重建，版本号保持单调递增（v2 -> v3，不重置为 v1）
+    // 清除要点会同步消耗一个版本号（v2 -> v3），清除前打开的旧表单带着 expectedVersion=2 提交会被 409 拒绝
     const cleared = await request(app.getHttpServer())
-      .delete(`/api/tasks/${taskId}/rubric`)
+      .delete(`/api/tasks/${taskId}/rubric?expectedVersion=2`)
       .set('authorization', `Bearer ${token}`)
       .expect(200);
     expect(cleared.body.rubricPoints).toBeNull();
+    expect(cleared.body.rubricVersion).toBe(3);
 
-    const recreated = await request(app.getHttpServer())
+    await request(app.getHttpServer())
       .put(`/api/tasks/${taskId}/rubric`)
       .set('authorization', `Bearer ${token}`)
       .send({
-        points: [{ id: 'p1', label: '①', text: '新满分要点', examples: '', score: 12, allowPartial: true }],
+        points: [{ id: 'p1', label: '①', text: '旧表单回写', examples: '', score: 12, allowPartial: true }],
         rule: { kind: 'sum' },
+        expectedVersion: 2,
       })
-      .expect(200);
-    expect(recreated.body.rubricPoints.version).toBe(3);
+      .expect(409);
+
+    // 两个并发 PUT 携带相同的 expectedVersion=3，同步事务保证恰好一个 200（v4）、一个 409
+    const [r1, r2] = await Promise.all([
+      request(app.getHttpServer())
+        .put(`/api/tasks/${taskId}/rubric`)
+        .set('authorization', `Bearer ${token}`)
+        .send({
+          points: [{ id: 'p1', label: '①', text: '并发写入A', examples: '', score: 12, allowPartial: true }],
+          rule: { kind: 'sum' },
+          expectedVersion: 3,
+        }),
+      request(app.getHttpServer())
+        .put(`/api/tasks/${taskId}/rubric`)
+        .set('authorization', `Bearer ${token}`)
+        .send({
+          points: [{ id: 'p1', label: '①', text: '并发写入B', examples: '', score: 12, allowPartial: true }],
+          rule: { kind: 'sum' },
+          expectedVersion: 3,
+        }),
+    ]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+    const winner = r1.status === 200 ? r1 : r2;
+    expect(winner.body.rubricPoints.version).toBe(4);
+    expect(winner.body.rubricVersion).toBe(4);
   });
 
   it('computes exam analytics and generates AI report in mock mode', async () => {
@@ -282,5 +309,118 @@ describe('Rubric A-phase & Exam Analytics e2e', () => {
     expect(reportRes.body.report.weakPoints.length).toBeGreaterThan(0);
     expect(reportRes.body.report.teachingAdvice.length).toBeGreaterThan(0);
     expect(reportRes.body.report.practiceQuestions.length).toBeGreaterThan(0);
+  });
+
+  it('analytics report prompt includes score distribution and excludes student OCR or per-answer reasons', async () => {
+    const capturedPrompts: string[] = [];
+    let callCount = 0;
+    const fakeServer: Server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(Buffer.from(c)));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          messages?: Array<{ role: string; content: unknown }>;
+        };
+        const text = (body.messages ?? [])
+          .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+          .join('\n');
+        capturedPrompts.push(text);
+        callCount += 1;
+        let reply: string;
+        if (callCount === 1) {
+          // 阶段1 OCR
+          reply = JSON.stringify({ studentAnswer: 'STUDENT_OCR_SECRET_XYZ', confidence: 'high' });
+        } else if (callCount === 2) {
+          // 阶段2 评分
+          reply = JSON.stringify({ score: 6, reason: 'PER_ANSWER_REASON_SECRET_ABC', confidence: 'high' });
+        } else {
+          // 考情报告
+          reply = JSON.stringify({
+            summary: '整体偏中等。',
+            weakPoints: ['可结合答卷核实第二问失分情况'],
+            teachingAdvice: ['课堂复盘核心评分维度'],
+            practiceQuestions: [{ title: '变式练习题', focus: '概念辨析' }],
+          });
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: `chatcmpl-${callCount}`,
+            choices: [{ message: { role: 'assistant', content: reply } }],
+            usage: { prompt_tokens: 10, completion_tokens: 10 },
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => fakeServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = fakeServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const tmpDir = mkdtempSync(join(tmpdir(), 'easy-grader-report-prompt-'));
+    const cfg = loadConfig({
+      DB_PATH: join(tmpDir, 'test.db'),
+      JWT_SECRET: 'test-secret-0123456789abcdef0123456789',
+      ADMIN_USERNAME: 'admin',
+      ADMIN_PASSWORD: 'password123',
+      INITIAL_CREDITS: '50',
+      MODEL_API_KEY: 'sk-fake-test',
+      MODEL_BASE_URL: `http://127.0.0.1:${port}/v1`,
+      MODEL_NAME: 'fake-model',
+    });
+
+    let testApp: INestApplication | undefined;
+    try {
+      const mod = await Test.createTestingModule({ imports: [AppModule.forRoot(cfg)] }).compile();
+      testApp = mod.createNestApplication();
+      testApp.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+      await testApp.init();
+
+      const loginRes = await request(testApp.getHttpServer())
+        .post('/api/auth/login')
+        .send({ username: 'admin', password: 'password123' })
+        .expect(200);
+      const t = loginRes.body.token as string;
+      await request(testApp.getHttpServer())
+        .post(`/api/admin/users/${loginRes.body.user.id}/credits`)
+        .set('authorization', `Bearer ${t}`)
+        .send({ delta: 20, note: 'test' })
+        .expect(200);
+
+      const task = await request(testApp.getHttpServer())
+        .put('/api/tasks')
+        .set('authorization', `Bearer ${t}`)
+        .send({
+          platformHost: 'exam.test.local',
+          exam: { exam: '期中政治', subject: '政治', q_index: '9' },
+          question: { type: '论述题', content: { score: 10, title: '论述制度优势', command: '要点1 5分；要点2 5分' } },
+          majorInput: { key: 'command', name: '评分标准', content: '要点1 5分；要点2 5分' },
+          scoreStep: 1,
+        })
+        .expect(200);
+
+      await request(testApp.getHttpServer())
+        .post('/api/judge')
+        .set('authorization', `Bearer ${t}`)
+        .send({ taskId: task.body.taskId, image: makeTinyPng(7) })
+        .expect(200);
+
+      const reportRes = await request(testApp.getHttpServer())
+        .post(`/api/tasks/${task.body.taskId}/analytics/report`)
+        .set('authorization', `Bearer ${t}`)
+        .expect(200);
+      expect(reportRes.body.report.summary).toBe('整体偏中等。');
+
+      expect(capturedPrompts.length).toBe(3);
+      const reportPrompt = capturedPrompts[2];
+      expect(reportPrompt).toContain('得分分布');
+      expect(reportPrompt).toContain('6 分：1 份');
+      expect(reportPrompt).not.toContain('STUDENT_OCR_SECRET_XYZ');
+      expect(reportPrompt).not.toContain('PER_ANSWER_REASON_SECRET_ABC');
+    } finally {
+      if (testApp) await testApp.close();
+      await new Promise<void>((resolve) => fakeServer.close(() => resolve()));
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

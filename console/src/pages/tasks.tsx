@@ -194,6 +194,7 @@ function RubricEditor({ task }: { task: TaskInfo }) {
   const [rule, setRule] = useState<RubricRule>(() => initial?.rule ?? { kind: 'sum' });
   const [fromRef, setFromRef] = useState<boolean>(Boolean(initial?.fromReference));
   const [basis, setBasis] = useState<string | undefined>(() => task.rubricBasis ?? initial?.basis);
+  const [version, setVersion] = useState<number>(() => task.rubricVersion ?? initial?.version ?? 0);
   const [savedMsg, setSavedMsg] = useState('');
 
   const draft = useMutation({
@@ -203,6 +204,7 @@ function RubricEditor({ task }: { task: TaskInfo }) {
       setRule(d.rule);
       setFromRef(Boolean(d.fromReference));
       setBasis(d.basis);
+      setVersion(Math.max(0, d.version - 1));
       setSavedMsg('已生成 AI 草稿，请核对修改后点击「确认生效」');
     },
   });
@@ -213,10 +215,12 @@ function RubricEditor({ task }: { task: TaskInfo }) {
         points,
         rule,
         fromReference: fromRef,
+        expectedVersion: version,
         ...(basis ? { basis } : {}),
       }),
     onSuccess: (updated) => {
       if (updated.rubricBasis) setBasis(updated.rubricBasis);
+      if (typeof updated.rubricVersion === 'number') setVersion(updated.rubricVersion);
       setSavedMsg('得分要点已确认生效');
       qc.invalidateQueries({ queryKey: ['tasks'] });
       qc.invalidateQueries({ queryKey: ['task', task.taskId] });
@@ -224,12 +228,13 @@ function RubricEditor({ task }: { task: TaskInfo }) {
   });
 
   const clear = useMutation({
-    mutationFn: () => api<TaskInfo>('DELETE', `/api/tasks/${task.taskId}/rubric`),
+    mutationFn: () => api<TaskInfo>('DELETE', `/api/tasks/${task.taskId}/rubric?expectedVersion=${version}`),
     onSuccess: (updated) => {
       setPoints([{ id: 'p1', label: '要点1', text: '', examples: '', score: task.scoreStep || 1, allowPartial: false }]);
       setRule({ kind: 'sum' });
       setFromRef(false);
       if (updated.rubricBasis) setBasis(updated.rubricBasis);
+      if (typeof updated.rubricVersion === 'number') setVersion(updated.rubricVersion);
       setSavedMsg('已清除要点列表，恢复普通评分模式');
       qc.invalidateQueries({ queryKey: ['tasks'] });
       qc.invalidateQueries({ queryKey: ['task', task.taskId] });
@@ -501,7 +506,7 @@ function AnalyticsPanel({ task }: { task: TaskInfo }) {
               <p className="mb-2 text-slate-700 dark:text-slate-200">{report.summary}</p>
               {report.weakPoints.length > 0 && (
                 <div className="mb-2">
-                  <div className="font-medium text-slate-700 dark:text-slate-200">核心薄弱点：</div>
+                  <div className="font-medium text-slate-700 dark:text-slate-200">待核实薄弱方向（基于得分分布推演）：</div>
                   <ul className="list-disc pl-4 text-slate-600 dark:text-slate-300">
                     {report.weakPoints.map((w, i) => <li key={i}>{w}</li>)}
                   </ul>

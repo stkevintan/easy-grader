@@ -901,12 +901,12 @@ export class ModelService implements OnModuleInit {
       `【统计概览】有效答卷 ${input.total} 份，平均分 ${input.avgScore.toFixed(2)} 分，满分率 ${(input.fullRate * 100).toFixed(1)}%，及格率（≥60%）${(input.passRate * 100).toFixed(1)}%，低分率（<30%）${(input.lowRate * 100).toFixed(1)}%。`,
       `【得分分布】\n${distLines}`,
       [
-        '请只输出合法 JSON，不要附带任何解释或代码块标记：',
+        '请只输出合法 JSON，不要附带任何解释或代码块标记（注意：仅依据题目、评分标准与总分分布推演讲评方向，不要将分布推测写成已观察到的学生具体错因）：',
         '{',
-        '  "summary": "2-3 句话概括整体作答水平与分化情况",',
-        '  "weakPoints": ["核心共性错因 1", "核心共性错因 2", "核心共性错因 3"],',
+        '  "summary": "2-3 句话概括整体作答水平与分数段分化情况",',
+        '  "weakPoints": ["待老师结合答卷核实的可能薄弱方向 1", "可能薄弱方向 2", "可能薄弱方向 3"],',
         '  "teachingAdvice": ["可直接落地的课堂讲评与提分建议 1", "建议 2", "建议 3"],',
-        '  "practiceQuestions": [{"title": "针对薄弱点设计的变式巩固题题干", "focus": "考查/补强目标"}, {"title": "第 2 道变式题", "focus": "补强目标"}]',
+        '  "practiceQuestions": [{"title": "针对薄弱方向设计的变式巩固题题干", "focus": "考查/补强目标"}, {"title": "第 2 道变式题", "focus": "补强目标"}]',
         '}',
       ].join('\n'),
     ]

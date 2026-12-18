@@ -12,6 +12,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
 import { In, Repository } from 'typeorm';
 import { BillingService } from '../billing/billing.service';
+import { rawSqlite, sqliteNow } from '../common/sqlite';
 import { APP_CONFIG, AppConfig } from '../config';
 import { GradingTask, JudgeRecord } from '../entities';
 import type { SaveRubricDto, UpsertTaskDto } from './judge.dto';
@@ -90,27 +91,57 @@ export class JudgeService {
     });
     const structure = { exam, question, majorInput, ...flat, scoreStep: dto.scoreStep ?? 1 };
     if (existing) {
-      // 按 docs/point-grading.md 3.4 节：统一在事务内读取最新任务，
-      // 防止并发修改分制时跳过复检，也不覆盖并发刚确认或清除的 rubricPoints。
-      const saved = await this.tasks.manager.transaction(async (em) => {
-        const latest = await em.findOneBy(GradingTask, { id: existing.id, userId });
-        if (!latest) throw new NotFoundException('阅卷任务不存在');
-        const scaleChanged =
-          latest.maxScore !== structure.maxScore || latest.scoreStep !== structure.scoreStep;
-        Object.assign(latest, structure);
-        if (scaleChanged && latest.rubricPoints) {
-          const nextVer = Math.max(latest.rubricVersion ?? 0, latest.rubricPoints.version ?? 0) + 1;
-          const err = validateRubric(latest.rubricPoints, structure.maxScore, structure.scoreStep);
-          latest.rubricVersion = nextVer;
-          latest.rubricPoints = {
-            ...latest.rubricPoints,
+      // 按 docs/point-grading.md 3.4 节：用 better-sqlite3 同步事务原子读取最新分制与要点，
+      // 既防止并发覆盖刚确认/清除的 rubricPoints，也保证分制变更时不会跳过复检。
+      const db = rawSqlite(this.tasks.manager.connection);
+      db.transaction(() => {
+        const row = db
+          .prepare('SELECT maxScore, scoreStep, rubricPoints, rubricVersion FROM tasks WHERE id = ? AND userId = ?')
+          .get(existing.id, userId) as
+          | { maxScore: number; scoreStep: number; rubricPoints: string | null; rubricVersion: number | null }
+          | undefined;
+        if (!row) throw new NotFoundException('阅卷任务不存在');
+        const currentRubric = row.rubricPoints ? (JSON.parse(row.rubricPoints) as Rubric) : null;
+        const scaleChanged = row.maxScore !== structure.maxScore || row.scoreStep !== structure.scoreStep;
+        let nextRubric = currentRubric;
+        let nextVer = Math.max(row.rubricVersion ?? 0, currentRubric?.version ?? 0);
+        if (scaleChanged && currentRubric) {
+          nextVer += 1;
+          const err = validateRubric(currentRubric, structure.maxScore, structure.scoreStep);
+          nextRubric = {
+            ...currentRubric,
             version: nextVer,
             ...(err ? { confirmedBy: null, confirmedAt: null } : {}),
           };
         }
-        return em.save(latest);
-      });
-      return toTaskInfo(saved);
+        db.prepare(
+          `UPDATE tasks
+             SET exam = ?, question = ?, majorInput = ?,
+                 examTitle = ?, questionNo = ?, subject = ?, questionType = ?,
+                 maxScore = ?, scoreStep = ?, questionText = ?, referenceAnswer = ?, rubric = ?,
+                 rubricPoints = ?, rubricVersion = ?, updatedAt = ?
+           WHERE id = ? AND userId = ?`,
+        ).run(
+          JSON.stringify(exam),
+          JSON.stringify(question),
+          JSON.stringify(majorInput),
+          flat.examTitle,
+          flat.questionNo,
+          flat.subject,
+          flat.questionType,
+          structure.maxScore,
+          structure.scoreStep,
+          flat.questionText,
+          flat.referenceAnswer,
+          flat.rubric,
+          nextRubric ? JSON.stringify(nextRubric) : null,
+          nextVer,
+          sqliteNow(),
+          existing.id,
+          userId,
+        );
+      })();
+      return toTaskInfo(await this.taskEntity(userId, existing.id));
     }
     return toTaskInfo(
       await this.tasks.save(
@@ -385,7 +416,16 @@ export class JudgeService {
 
   async draftRubric(userId: number, taskId: number): Promise<{ draft: Rubric }> {
     const task = await this.taskEntity(userId, taskId);
-    if (!task.rubric?.trim() && !task.referenceAnswer?.trim() && !task.questionText?.trim()) {
+    const c = task.question?.content ?? {};
+    const hasAnyBasis = Boolean(
+      task.rubric?.trim() ||
+        task.referenceAnswer?.trim() ||
+        task.questionText?.trim() ||
+        (typeof c.command === 'string' && c.command.trim()) ||
+        (typeof c.target_command === 'string' && c.target_command.trim()) ||
+        (typeof task.question?.extra === 'string' && task.question.extra.trim()),
+    );
+    if (!hasAnyBasis) {
       throw new BadRequestException('请先填写题目、参考答案或评分标准后再生成得分要点');
     }
     const profile = await this.flags.get<string>('model_profile', userId);
@@ -421,18 +461,41 @@ export class JudgeService {
       allowPartial: Boolean(p.allowPartial),
     }));
 
-    const saved = await this.tasks.manager.transaction(async (em) => {
-      const task = await em.findOneBy(GradingTask, { id: taskId, userId });
-      if (!task) throw new NotFoundException('阅卷任务不存在');
-      const currentBasis = rubricBasisHash(task);
+    const db = rawSqlite(this.tasks.manager.connection);
+    db.transaction(() => {
+      const row = db
+        .prepare(
+          'SELECT maxScore, scoreStep, questionText, referenceAnswer, rubric, question, rubricPoints, rubricVersion FROM tasks WHERE id = ? AND userId = ?',
+        )
+        .get(taskId, userId) as
+        | {
+            maxScore: number;
+            scoreStep: number;
+            questionText: string;
+            referenceAnswer: string;
+            rubric: string;
+            question: string | null;
+            rubricPoints: string | null;
+            rubricVersion: number | null;
+          }
+        | undefined;
+      if (!row) throw new NotFoundException('阅卷任务不存在');
+      const currentRubric = row.rubricPoints ? (JSON.parse(row.rubricPoints) as Rubric) : null;
+      const currentQuestion = row.question ? (JSON.parse(row.question) as GradingTask['question']) : null;
+      const currentBasis = rubricBasisHash({
+        questionText: row.questionText,
+        referenceAnswer: row.referenceAnswer,
+        rubric: row.rubric,
+        question: currentQuestion,
+      });
       if (dto.basis && dto.basis !== currentBasis) {
         throw new ConflictException('题目或评分标准已在其他地方更新，请刷新后重新核对要点再确认');
       }
-      const currentVer = Math.max(task.rubricVersion ?? 0, task.rubricPoints?.version ?? 0);
+      const currentVer = Math.max(row.rubricVersion ?? 0, currentRubric?.version ?? 0);
       if (dto.expectedVersion !== undefined && dto.expectedVersion !== currentVer) {
         throw new ConflictException('得分要点已被其他窗口修改，请刷新后重新确认');
       }
-      const err = validateRubric({ points, rule }, task.maxScore, task.scoreStep);
+      const err = validateRubric({ points, rule }, row.maxScore, row.scoreStep);
       if (err) throw new BadRequestException(err);
 
       const nextVer = currentVer + 1;
@@ -445,23 +508,39 @@ export class JudgeService {
         confirmedBy: userId,
         confirmedAt: new Date().toISOString(),
       };
-      task.rubricVersion = nextVer;
-      task.rubricPoints = rubricPoints;
-      return em.save(task);
-    });
-    return toTaskInfo(saved);
+      db.prepare('UPDATE tasks SET rubricPoints = ?, rubricVersion = ?, updatedAt = ? WHERE id = ? AND userId = ?').run(
+        JSON.stringify(rubricPoints),
+        nextVer,
+        sqliteNow(),
+        taskId,
+        userId,
+      );
+    })();
+    return toTaskInfo(await this.taskEntity(userId, taskId));
   }
 
-  async clearRubric(userId: number, taskId: number): Promise<TaskInfo> {
-    const saved = await this.tasks.manager.transaction(async (em) => {
-      const task = await em.findOneBy(GradingTask, { id: taskId, userId });
-      if (!task) throw new NotFoundException('阅卷任务不存在');
-      // 保留 rubricVersion 不清零，保证后续重建要点时版本号仍单调递增
-      task.rubricVersion = Math.max(task.rubricVersion ?? 0, task.rubricPoints?.version ?? 0);
-      task.rubricPoints = null;
-      return em.save(task);
-    });
-    return toTaskInfo(saved);
+  async clearRubric(userId: number, taskId: number, expectedVersion?: number): Promise<TaskInfo> {
+    const db = rawSqlite(this.tasks.manager.connection);
+    db.transaction(() => {
+      const row = db
+        .prepare('SELECT rubricPoints, rubricVersion FROM tasks WHERE id = ? AND userId = ?')
+        .get(taskId, userId) as { rubricPoints: string | null; rubricVersion: number | null } | undefined;
+      if (!row) throw new NotFoundException('阅卷任务不存在');
+      const currentRubric = row.rubricPoints ? (JSON.parse(row.rubricPoints) as Rubric) : null;
+      const currentVer = Math.max(row.rubricVersion ?? 0, currentRubric?.version ?? 0);
+      if (expectedVersion !== undefined && expectedVersion !== currentVer) {
+        throw new ConflictException('得分要点已被其他窗口修改，请刷新后再操作');
+      }
+      // 删除现有要点同样消耗一个修订号，防止清除前打开的旧表单误把已删除的要点写回
+      const nextVer = currentRubric ? currentVer + 1 : currentVer;
+      db.prepare('UPDATE tasks SET rubricPoints = NULL, rubricVersion = ?, updatedAt = ? WHERE id = ? AND userId = ?').run(
+        nextVer,
+        sqliteNow(),
+        taskId,
+        userId,
+      );
+    })();
+    return toTaskInfo(await this.taskEntity(userId, taskId));
   }
 
   // ---------- 考情分析报告 ----------

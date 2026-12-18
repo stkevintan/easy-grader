@@ -86,6 +86,7 @@ export interface TaskInfo {
   question: { type: string; content: Record<string, string | number | undefined> & { score?: number }; extra?: string };
   majorInput: { key: string; name: string; content: string };
   rubricPoints?: Rubric | null;
+  rubricVersion?: number;
   rubricBasis?: string;
   rubricBasisChanged?: boolean;
 }
