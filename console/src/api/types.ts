@@ -29,6 +29,52 @@ export interface OrgMember {
   lastJudgeAt: string | null;
 }
 
+export interface RubricPoint {
+  id: string;
+  label: string;
+  text: string;
+  examples: string;
+  score: number;
+  allowPartial: boolean;
+}
+
+export type RubricRule = { kind: 'sum' } | { kind: 'best'; n: number };
+
+export interface Rubric {
+  points: RubricPoint[];
+  rule: RubricRule;
+  version: number;
+  basis: string;
+  fromReference?: boolean;
+  confirmedBy: number | null;
+  confirmedAt: string | null;
+}
+
+export interface TaskAnalytics {
+  taskId: number;
+  examTitle: string;
+  questionNo: string;
+  subject: string;
+  maxScore: number;
+  total: number;
+  skippedOutOfScale?: number;
+  confirmed: number;
+  avgScore: number;
+  fullRate: number;
+  passRate: number;
+  lowRate: number;
+  avgDrift: number | null;
+  distribution: { score: number; count: number; ratio: number }[];
+  topReasons: { reason: string; count: number }[];
+}
+
+export interface TaskAnalyticsReport {
+  summary: string;
+  weakPoints: string[];
+  teachingAdvice: string[];
+  practiceQuestions: { title: string; focus: string }[];
+}
+
 export interface TaskInfo {
   taskId: number;
   judgeId: string;
@@ -39,6 +85,10 @@ export interface TaskInfo {
   exam: { exam: string; subject: string; q_index: string };
   question: { type: string; content: Record<string, string | number | undefined> & { score?: number }; extra?: string };
   majorInput: { key: string; name: string; content: string };
+  rubricPoints?: Rubric | null;
+  rubricVersion?: number;
+  rubricBasis?: string;
+  rubricBasisChanged?: boolean;
 }
 
 export interface RecordItem {

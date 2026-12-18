@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import type { GradingTask, JudgeRecord } from '../entities';
 import { SUBJECTS, type UpsertTaskDto } from './judge.dto';
+import { rubricBasisHash, type Rubric } from './rubric';
 
 /**
  * 阅卷任务结构：
@@ -41,6 +42,13 @@ export interface TaskInfo {
   exam: ExamInfo;
   question: QuestionInfo;
   majorInput: MajorInput;
+  rubricPoints?: Rubric | null;
+  /** 单调递增的要点修订号（无要点时也返回，供乐观锁校验） */
+  rubricVersion: number;
+  /** 当前任务依据文本的哈希（供控制台提交要点时防并发覆盖） */
+  rubricBasis?: string;
+  /** 评分标准/题目文本相较生成要点时是否已变动 */
+  rubricBasisChanged?: boolean;
 }
 
 /** 评分结果 */
@@ -84,6 +92,10 @@ export function toTaskInfo(t: GradingTask): TaskInfo {
     ...question.content,
     score: Number(question.content.score),
   };
+  const rubricPoints = t.rubricPoints ?? null;
+  const rubricVersion = Math.max(t.rubricVersion ?? 0, rubricPoints?.version ?? 0);
+  const rubricBasis = rubricBasisHash(t);
+  const rubricBasisChanged = rubricPoints ? rubricPoints.basis !== rubricBasis : false;
   return {
     taskId: t.id,
     judgeId: t.judgeId ?? '',
@@ -96,6 +108,10 @@ export function toTaskInfo(t: GradingTask): TaskInfo {
       ...(question.extra ? { extra: question.extra } : {}),
     },
     majorInput,
+    rubricPoints,
+    rubricVersion,
+    rubricBasis,
+    rubricBasisChanged,
   };
 }
 

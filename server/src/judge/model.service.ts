@@ -1,9 +1,10 @@
-import { Inject, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { BadGatewayException, Inject, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { APP_CONFIG, AppConfig, ModelConfig } from '../config';
 import { ModelProfilesService } from './model-profiles.service';
 import type { GradingTask } from '../entities';
 import { TraceInput, TraceResponse, TraceService } from '../trace/trace.service';
 import type { GoldExample } from './gold.service';
+import { snapScore as snapRubricScore } from './rubric';
 
 export type PointLevel = 'full' | 'partial' | 'none';
 
@@ -56,10 +57,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** 按步长取整并夹到 [0, maxScore] */
 export function snapScore(raw: number, maxScore: number, step: number): number {
   if (!Number.isFinite(raw)) throw new ModelOutputError('模型没有给出有效分数');
-  const s = step > 0 ? step : 1;
-  const snapped = Math.round(raw / s) * s;
-  const clamped = Math.min(Math.max(snapped, 0), maxScore);
-  return Math.round(clamped * 100) / 100;
+  return snapRubricScore(raw, maxScore, step);
 }
 
 /** 从模型回复里抠出 JSON：兼容 ```json 代码块、前后有解释文字的情况 */
@@ -699,6 +697,267 @@ export class ModelService implements OnModuleInit {
     } catch {
       return { ok: true, reason: '' };
     }
+  }
+
+  /** 按 docs/point-grading.md 第 3.1/3.4 节，将题目/参考答案/评分标准起草为结构化得分要点 */
+  async draftRubricPoints(
+    task: GradingTask,
+    profile = 'default',
+  ): Promise<{
+    points: { id: string; label: string; text: string; examples: string; score: number; allowPartial: boolean }[];
+    rule: { kind: 'sum' } | { kind: 'best'; n: number };
+    fromReference: boolean;
+  }> {
+    const majorKey = task.majorInput?.key ?? 'command';
+    const c = task.question?.content ?? {};
+    const cmdText = typeof c.command === 'string' ? c.command.trim() : '';
+    const targetCmdText = typeof c.target_command === 'string' ? c.target_command.trim() : '';
+    const resourceText = typeof c.resource === 'string' ? c.resource.trim() : '';
+    const targetText = typeof c.target === 'string' ? c.target.trim() : '';
+    const extraText = typeof task.question?.extra === 'string' ? task.question.extra.trim() : '';
+    const majorRubricText = majorKey !== 'reference' && majorKey !== 'title' ? (task.rubric?.trim() ?? '') : '';
+    const rubricText = [
+      majorRubricText,
+      cmdText && cmdText !== majorRubricText ? cmdText : '',
+      targetCmdText,
+      extraText,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const refText = (task.referenceAnswer?.trim() || (majorKey === 'reference' ? task.rubric?.trim() : '') || '').trim();
+    const hasRubric = Boolean(rubricText);
+    const hasRef = Boolean(refText);
+    const fromReference = !hasRubric && hasRef;
+    const step = task.scoreStep > 0 ? task.scoreStep : 1;
+
+    const buildMockDraft = () => {
+      const source = (rubricText || refText || task.questionText || '').trim();
+      const lines = source
+        .split(/\n+/)
+        .map((s) => s.replace(/^[\d①-⑫一二三四五六七八九十]+[.、)）\s]*/, '').trim())
+        .filter(Boolean)
+        .slice(0, 6);
+      const texts = lines.length >= 2 ? lines : ['核心观点准确完整', '结合题干材料充分阐释'];
+      const count = texts.length;
+      const baseUnits = Math.max(1, Math.floor(task.maxScore / step / count));
+      let remaining = Math.round(task.maxScore / step);
+      const points = texts.map((text, idx) => {
+        const isLast = idx === count - 1;
+        const units = isLast ? Math.max(1, remaining) : Math.max(1, Math.min(baseUnits, remaining - (count - 1 - idx)));
+        remaining -= units;
+        const score = Math.round(units * step * 100) / 100;
+        return {
+          id: `p${idx + 1}`,
+          label: `要点${idx + 1}`,
+          text: text.slice(0, 300),
+          examples: '',
+          score,
+          allowPartial: score >= 2 * step,
+        };
+      });
+      return { points, rule: { kind: 'sum' as const }, fromReference };
+    };
+
+    const m = this.modelFor(profile);
+    if (!this.isUsable(m)) {
+      if (profile !== 'default' && m !== this.profiles.config('default')) {
+        throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      }
+      return buildMockDraft();
+    }
+
+    const prompt = [
+      `你是一名资深的${task.subject}阅卷组长。请将下面这道题的评分标准拆解为结构化的「得分要点列表」。`,
+      `满分：${task.maxScore} 分；最小给分步长：${step} 分。`,
+      task.questionText?.trim() ? `【题目】\n${task.questionText.trim()}` : '',
+      resourceText ? `【材料】\n${resourceText}` : '',
+      targetText ? `【作答要求】\n${targetText}` : '',
+      hasRef ? `【参考答案】\n${refText}` : '',
+      hasRubric ? `【评分标准 / 细则】\n${rubricText}` : '',
+      [
+        '拆解要求：',
+        '1. 如果评分标准已有明确的分点编号或标注了每点分值，请严格按原编号与原分值逐条拆出，忠实保留原有措辞，不要随意改写要点内容或重新分配分值。',
+        '2. 输出 1 到 12 条要点，每条必须包含 id（p1、p2…）、label（如「①」「要点一」）、text（要点内容）、examples（标准里列举的典型事例，没有则留空字符串）、score（分值，必须大于 0 且是步长的整数倍）、allowPartial（能否给部分分，布尔值）。',
+        '3. 汇总规则 rule：普通相加用 {"kind":"sum"}；如果评分标准写了「任答 N 点得满分」用 {"kind":"best","n":N}。',
+        '4. 必须保证全部答对能拿到满分（sum 模式下各点分值之和 ≥ 满分；best 模式下得分最高的 n 点之和 ≥ 满分）。',
+        '5. 只输出合法 JSON，不要附带任何解释或代码块标记：',
+        '{"points":[{"id":"p1","label":"①","text":"...","examples":"","score":2,"allowPartial":true}],"rule":{"kind":"sum"}}',
+      ].join('\n'),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    let r: { text: string; response: TraceResponse };
+    try {
+      r = await this.withRetry('生成得分要点草稿', () =>
+        this.requestCompletion(m, undefined, prompt, m.ocrReasoningEffort),
+      );
+    } catch (e) {
+      if (e instanceof ModelOutputError) {
+        throw new BadGatewayException('AI 生成得分要点草稿失败，请稍后重试');
+      }
+      throw e;
+    }
+    let j: Record<string, unknown>;
+    try {
+      j = extractJson(r.text);
+    } catch {
+      throw new BadGatewayException('AI 生成的得分要点格式无法解析，请稍后重试');
+    }
+    const rawPoints = Array.isArray(j.points) ? j.points : [];
+    const points = rawPoints
+      .slice(0, 12)
+      .map((item, idx) => {
+        const p = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const text = typeof p.text === 'string' ? p.text.trim().slice(0, 500) : '';
+        if (!text) return null;
+        const rawScore = Number(p.score);
+        const snapped = Number.isFinite(rawScore) && rawScore > 0 ? Math.max(step, Math.round(rawScore / step) * step) : step;
+        const score = Math.round(snapped * 100) / 100;
+        return {
+          id: `p${idx + 1}`,
+          label: typeof p.label === 'string' && p.label.trim() ? p.label.trim().slice(0, 32) : `要点${idx + 1}`,
+          text,
+          examples: typeof p.examples === 'string' ? p.examples.trim().slice(0, 500) : '',
+          score,
+          allowPartial: typeof p.allowPartial === 'boolean' ? p.allowPartial : score >= 2 * step,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    if (points.length === 0) {
+      throw new BadGatewayException('AI 未能提取出有效的得分要点，请完善评分标准后重试');
+    }
+    const rawRule = (j.rule && typeof j.rule === 'object' ? j.rule : {}) as Record<string, unknown>;
+    const rawKind = rawRule.kind ?? 'sum';
+    let rule: { kind: 'sum' } | { kind: 'best'; n: number };
+    if (rawKind === 'sum') {
+      rule = { kind: 'sum' };
+    } else if (rawKind === 'best') {
+      const n = Number(rawRule.n);
+      if (!Number.isInteger(n) || n < 1 || n > points.length) {
+        throw new BadGatewayException('AI 生成的汇总规则（任答 N 点）与有效要点数不匹配，请重试');
+      }
+      rule = { kind: 'best', n };
+    } else {
+      throw new BadGatewayException('AI 生成了无法识别的汇总规则，请重试');
+    }
+    return { points, rule, fromReference };
+  }
+
+  /** 考情分析报告：仅基于不含个人信息的纯数字聚合统计与得分分布生成教学诊断与变式训练 */
+  async generateAnalyticsReport(
+    input: {
+      subject: string;
+      examTitle: string;
+      questionNo: string;
+      questionType: string;
+      maxScore: number;
+      questionText: string;
+      rubric: string;
+      total: number;
+      avgScore: number;
+      fullRate: number;
+      passRate: number;
+      lowRate: number;
+      distribution: { score: number; count: number; ratio: number }[];
+    },
+    profile = 'default',
+  ): Promise<{
+    summary: string;
+    weakPoints: string[];
+    teachingAdvice: string[];
+    practiceQuestions: { title: string; focus: string }[];
+  }> {
+    const m = this.modelFor(profile);
+    if (!this.isUsable(m)) {
+      if (profile !== 'default' && m !== this.profiles.config('default')) {
+        throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      }
+      return {
+        summary: `本次「${input.examTitle || '未命名考试'}」第 ${input.questionNo} 题（${input.subject}，满分 ${input.maxScore} 分）共统计 ${input.total} 份有效答卷，平均分 ${input.avgScore.toFixed(1)} 分，满分率 ${(input.fullRate * 100).toFixed(0)}%，及格率 ${(input.passRate * 100).toFixed(0)}%。（mock 模式示范报告）`,
+        weakPoints: [
+          '中等分数段聚集明显，关键得分要点覆盖不够完整',
+          '部分作答只答出浅层结论，缺少结合题干材料的展开分析',
+        ],
+        teachingAdvice: [
+          '课堂讲评时对照评分细则逐条拆解得分关键词，展示 1 份满分卷与 1 份典型失分卷做对比。',
+          '引导学生按「观点 + 材料依据 + 结论」结构分点作答，减少漏点与表述模糊。',
+        ],
+        practiceQuestions: [
+          {
+            title: `【变式巩固 1】围绕「${input.questionType || '本题核心考点'}」，给出同类新材料并要求学生分条概括核心要点并写明依据。`,
+            focus: '强化踩点作答与材料提炼能力',
+          },
+          {
+            title: '【变式巩固 2】提供 1 份存在典型漏点与表述偏差的模拟答案，请学生对照评分标准自行批改并补全失分点。',
+            focus: '强化审题规范与自我纠错意识',
+          },
+        ],
+      };
+    }
+
+    const distLines = input.distribution.length
+      ? input.distribution.map((b) => `- ${b.score} 分：${b.count} 份（${(b.ratio * 100).toFixed(1)}%）`).join('\n')
+      : '无分布数据';
+
+    const prompt = [
+      `你是一名资深的${input.subject}教研员。请根据以下单题纯数字聚合统计数据，撰写一份简明、可直接用于课堂讲评的「考情分析报告」。`,
+      `题目信息：${input.examTitle || '未命名考试'} 第 ${input.questionNo} 题（${input.questionType || '主观题'}，满分 ${input.maxScore} 分）`,
+      input.questionText?.trim() ? `【题目】\n${input.questionText.trim().slice(0, 1200)}` : '',
+      input.rubric?.trim() ? `【评分标准】\n${input.rubric.trim().slice(0, 1200)}` : '',
+      `【统计概览】有效答卷 ${input.total} 份，平均分 ${input.avgScore.toFixed(2)} 分，满分率 ${(input.fullRate * 100).toFixed(1)}%，及格率（≥60%）${(input.passRate * 100).toFixed(1)}%，低分率（<30%）${(input.lowRate * 100).toFixed(1)}%。`,
+      `【得分分布】\n${distLines}`,
+      [
+        '请只输出合法 JSON，不要附带任何解释或代码块标记（注意：仅依据题目、评分标准与总分分布推演讲评方向，不要将分布推测写成已观察到的学生具体错因）：',
+        '{',
+        '  "summary": "2-3 句话概括整体作答水平与分数段分化情况",',
+        '  "weakPoints": ["待老师结合答卷核实的可能薄弱方向 1", "可能薄弱方向 2", "可能薄弱方向 3"],',
+        '  "teachingAdvice": ["可直接落地的课堂讲评与提分建议 1", "建议 2", "建议 3"],',
+        '  "practiceQuestions": [{"title": "针对薄弱方向设计的变式巩固题题干", "focus": "考查/补强目标"}, {"title": "第 2 道变式题", "focus": "补强目标"}]',
+        '}',
+      ].join('\n'),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    let r: { text: string; response: TraceResponse };
+    try {
+      r = await this.withRetry('生成考情分析报告', () =>
+        this.requestCompletion(m, undefined, prompt, m.ocrReasoningEffort),
+      );
+    } catch (e) {
+      if (e instanceof ModelOutputError) {
+        throw new BadGatewayException('AI 考情分析报告生成失败，请稍后重试');
+      }
+      throw e;
+    }
+    let j: Record<string, unknown>;
+    try {
+      j = extractJson(r.text);
+    } catch {
+      throw new BadGatewayException('AI 考情分析报告格式无法解析，请稍后重试');
+    }
+    const summary = typeof j.summary === 'string' ? j.summary.trim().slice(0, 1000) : '';
+    const weakPoints = Array.isArray(j.weakPoints)
+      ? j.weakPoints.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim().slice(0, 300)).slice(0, 5)
+      : [];
+    const teachingAdvice = Array.isArray(j.teachingAdvice)
+      ? j.teachingAdvice.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim().slice(0, 300)).slice(0, 5)
+      : [];
+    const practiceQuestions = Array.isArray(j.practiceQuestions)
+      ? j.practiceQuestions
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+          .map((x) => ({
+            title: typeof x.title === 'string' ? x.title.trim().slice(0, 600) : '',
+            focus: typeof x.focus === 'string' ? x.focus.trim().slice(0, 200) : '',
+          }))
+          .filter((x) => x.title)
+          .slice(0, 4)
+      : [];
+    if (!summary && weakPoints.length === 0 && teachingAdvice.length === 0 && practiceQuestions.length === 0) {
+      throw new BadGatewayException('AI 返回的考情分析报告为空，请稍后重试');
+    }
+    return { summary: summary || '已生成考情分析建议。', weakPoints, teachingAdvice, practiceQuestions };
   }
 
   /** 由图片哈希决定的伪随机分数，同一张图结果稳定 */

@@ -1,6 +1,7 @@
 import {
   BadGatewayException,
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -11,12 +12,14 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
 import { In, Repository } from 'typeorm';
 import { BillingService } from '../billing/billing.service';
+import { rawSqlite, sqliteNow } from '../common/sqlite';
 import { APP_CONFIG, AppConfig } from '../config';
 import { GradingTask, JudgeRecord } from '../entities';
-import type { UpsertTaskDto } from './judge.dto';
+import type { SaveRubricDto, UpsertTaskDto } from './judge.dto';
 import { FlagService } from '../flags/flag.service';
 import { GoldService } from './gold.service';
 import { ModelOutputError, ModelService } from './model.service';
+import { rubricBasisHash, validateRubric, type Rubric, type RubricRule } from './rubric';
 import {
   GradingInfo,
   TaskInfo,
@@ -88,7 +91,57 @@ export class JudgeService {
     });
     const structure = { exam, question, majorInput, ...flat, scoreStep: dto.scoreStep ?? 1 };
     if (existing) {
-      return toTaskInfo(await this.tasks.save(Object.assign(existing, structure)));
+      // 按 docs/point-grading.md 3.4 节：用 better-sqlite3 同步事务原子读取最新分制与要点，
+      // 既防止并发覆盖刚确认/清除的 rubricPoints，也保证分制变更时不会跳过复检。
+      const db = rawSqlite(this.tasks.manager.connection);
+      db.transaction(() => {
+        const row = db
+          .prepare('SELECT maxScore, scoreStep, rubricPoints, rubricVersion FROM tasks WHERE id = ? AND userId = ?')
+          .get(existing.id, userId) as
+          | { maxScore: number; scoreStep: number; rubricPoints: string | null; rubricVersion: number | null }
+          | undefined;
+        if (!row) throw new NotFoundException('阅卷任务不存在');
+        const currentRubric = row.rubricPoints ? (JSON.parse(row.rubricPoints) as Rubric) : null;
+        const scaleChanged = row.maxScore !== structure.maxScore || row.scoreStep !== structure.scoreStep;
+        let nextRubric = currentRubric;
+        let nextVer = Math.max(row.rubricVersion ?? 0, currentRubric?.version ?? 0);
+        if (scaleChanged && currentRubric) {
+          nextVer += 1;
+          const err = validateRubric(currentRubric, structure.maxScore, structure.scoreStep);
+          nextRubric = {
+            ...currentRubric,
+            version: nextVer,
+            ...(err ? { confirmedBy: null, confirmedAt: null } : {}),
+          };
+        }
+        db.prepare(
+          `UPDATE tasks
+             SET exam = ?, question = ?, majorInput = ?,
+                 examTitle = ?, questionNo = ?, subject = ?, questionType = ?,
+                 maxScore = ?, scoreStep = ?, questionText = ?, referenceAnswer = ?, rubric = ?,
+                 rubricPoints = ?, rubricVersion = ?, updatedAt = ?
+           WHERE id = ? AND userId = ?`,
+        ).run(
+          JSON.stringify(exam),
+          JSON.stringify(question),
+          JSON.stringify(majorInput),
+          flat.examTitle,
+          flat.questionNo,
+          flat.subject,
+          flat.questionType,
+          structure.maxScore,
+          structure.scoreStep,
+          flat.questionText,
+          flat.referenceAnswer,
+          flat.rubric,
+          nextRubric ? JSON.stringify(nextRubric) : null,
+          nextVer,
+          sqliteNow(),
+          existing.id,
+          userId,
+        );
+      })();
+      return toTaskInfo(await this.taskEntity(userId, existing.id));
     }
     return toTaskInfo(
       await this.tasks.save(
@@ -357,5 +410,272 @@ export class JudgeService {
         avgConfidence: summary?.avgConfidence == null ? null : Number(summary.avgConfidence),
       },
     };
+  }
+
+  // ---------- 结构化得分要点（docs/point-grading.md A 期） ----------
+
+  async draftRubric(userId: number, taskId: number): Promise<{ draft: Rubric }> {
+    const task = await this.taskEntity(userId, taskId);
+    const c = task.question?.content ?? {};
+    const hasAnyBasis = Boolean(
+      task.rubric?.trim() ||
+        task.referenceAnswer?.trim() ||
+        task.questionText?.trim() ||
+        (typeof c.command === 'string' && c.command.trim()) ||
+        (typeof c.target_command === 'string' && c.target_command.trim()) ||
+        (typeof task.question?.extra === 'string' && task.question.extra.trim()),
+    );
+    if (!hasAnyBasis) {
+      throw new BadRequestException('请先填写题目、参考答案或评分标准后再生成得分要点');
+    }
+    const profile = await this.flags.get<string>('model_profile', userId);
+    const generated = await this.model.draftRubricPoints(task, profile);
+    const nextVer = Math.max(task.rubricVersion ?? 0, task.rubricPoints?.version ?? 0) + 1;
+    const draft: Rubric = {
+      points: generated.points,
+      rule: generated.rule,
+      version: nextVer,
+      basis: rubricBasisHash(task),
+      fromReference: generated.fromReference,
+      confirmedBy: null,
+      confirmedAt: null,
+    };
+    return { draft };
+  }
+
+  async saveRubric(userId: number, taskId: number, dto: SaveRubricDto): Promise<TaskInfo> {
+    if (dto.rule.kind === 'best' && (!Number.isInteger(dto.rule.n) || (dto.rule.n ?? 0) < 1)) {
+      throw new BadRequestException('汇总规则为「任答 N 点」时，必须指定有效的正整数 n');
+    }
+    const rule: RubricRule =
+      dto.rule.kind === 'best'
+        ? { kind: 'best', n: dto.rule.n! }
+        : { kind: 'sum' };
+    // 直接使用 DTO 传入的原始数值做步长与范围校验，避免预舍入放过非法小数（如 1.001）
+    const points = dto.points.map((p, idx) => ({
+      id: p.id.trim() || `p${idx + 1}`,
+      label: p.label.trim() || `要点${idx + 1}`,
+      text: p.text.trim(),
+      examples: p.examples.trim(),
+      score: Number(p.score),
+      allowPartial: Boolean(p.allowPartial),
+    }));
+
+    const db = rawSqlite(this.tasks.manager.connection);
+    db.transaction(() => {
+      const row = db
+        .prepare(
+          'SELECT maxScore, scoreStep, questionText, referenceAnswer, rubric, question, rubricPoints, rubricVersion FROM tasks WHERE id = ? AND userId = ?',
+        )
+        .get(taskId, userId) as
+        | {
+            maxScore: number;
+            scoreStep: number;
+            questionText: string;
+            referenceAnswer: string;
+            rubric: string;
+            question: string | null;
+            rubricPoints: string | null;
+            rubricVersion: number | null;
+          }
+        | undefined;
+      if (!row) throw new NotFoundException('阅卷任务不存在');
+      const currentRubric = row.rubricPoints ? (JSON.parse(row.rubricPoints) as Rubric) : null;
+      const currentQuestion = row.question ? (JSON.parse(row.question) as GradingTask['question']) : null;
+      const currentBasis = rubricBasisHash({
+        questionText: row.questionText,
+        referenceAnswer: row.referenceAnswer,
+        rubric: row.rubric,
+        question: currentQuestion,
+      });
+      if (dto.basis && dto.basis !== currentBasis) {
+        throw new ConflictException('题目或评分标准已在其他地方更新，请刷新后重新核对要点再确认');
+      }
+      const currentVer = Math.max(row.rubricVersion ?? 0, currentRubric?.version ?? 0);
+      if (dto.expectedVersion !== undefined && dto.expectedVersion !== currentVer) {
+        throw new ConflictException('得分要点已被其他窗口修改，请刷新后重新确认');
+      }
+      const err = validateRubric({ points, rule }, row.maxScore, row.scoreStep);
+      if (err) throw new BadRequestException(err);
+
+      const nextVer = currentVer + 1;
+      const rubricPoints: Rubric = {
+        points,
+        rule,
+        version: nextVer,
+        basis: currentBasis,
+        ...(dto.fromReference ? { fromReference: true } : {}),
+        confirmedBy: userId,
+        confirmedAt: new Date().toISOString(),
+      };
+      db.prepare('UPDATE tasks SET rubricPoints = ?, rubricVersion = ?, updatedAt = ? WHERE id = ? AND userId = ?').run(
+        JSON.stringify(rubricPoints),
+        nextVer,
+        sqliteNow(),
+        taskId,
+        userId,
+      );
+    })();
+    return toTaskInfo(await this.taskEntity(userId, taskId));
+  }
+
+  async clearRubric(userId: number, taskId: number, expectedVersion?: number): Promise<TaskInfo> {
+    const db = rawSqlite(this.tasks.manager.connection);
+    db.transaction(() => {
+      const row = db
+        .prepare('SELECT rubricPoints, rubricVersion FROM tasks WHERE id = ? AND userId = ?')
+        .get(taskId, userId) as { rubricPoints: string | null; rubricVersion: number | null } | undefined;
+      if (!row) throw new NotFoundException('阅卷任务不存在');
+      const currentRubric = row.rubricPoints ? (JSON.parse(row.rubricPoints) as Rubric) : null;
+      const currentVer = Math.max(row.rubricVersion ?? 0, currentRubric?.version ?? 0);
+      if (expectedVersion !== undefined && expectedVersion !== currentVer) {
+        throw new ConflictException('得分要点已被其他窗口修改，请刷新后再操作');
+      }
+      // 删除现有要点同样消耗一个修订号，防止清除前打开的旧表单误把已删除的要点写回
+      const nextVer = currentRubric ? currentVer + 1 : currentVer;
+      db.prepare('UPDATE tasks SET rubricPoints = NULL, rubricVersion = ?, updatedAt = ? WHERE id = ? AND userId = ?').run(
+        nextVer,
+        sqliteNow(),
+        taskId,
+        userId,
+      );
+    })();
+    return toTaskInfo(await this.taskEntity(userId, taskId));
+  }
+
+  // ---------- 考情分析报告 ----------
+
+  async taskAnalytics(userId: number, taskId: number) {
+    const task = await this.taskEntity(userId, taskId);
+    return this.computeTaskAnalytics(userId, task);
+  }
+
+  private async computeTaskAnalytics(userId: number, task: GradingTask) {
+    const rows = await this.records.find({
+      where: { userId, taskId: task.id, status: 'done' },
+      select: ['id', 'imageSha256', 'aiScore', 'finalScore', 'confirmedAt', 'reasons', 'createdAt'],
+      order: { id: 'DESC' },
+    });
+
+    // 按答卷 imageSha256 去重：同一份答卷重评（force: true）只取一条代表记录
+    // 优先最新确认（按 confirmedAt 降序，相同则按 id 降序），均未确认则取最新完成的记录
+    const byPaper = new Map<string, (typeof rows)[number]>();
+    for (const r of rows) {
+      const prev = byPaper.get(r.imageSha256);
+      if (!prev) {
+        byPaper.set(r.imageSha256, r);
+        continue;
+      }
+      if (r.confirmedAt && !prev.confirmedAt) {
+        byPaper.set(r.imageSha256, r);
+      } else if (r.confirmedAt && prev.confirmedAt) {
+        const tNew = new Date(r.confirmedAt).getTime();
+        const tPrev = new Date(prev.confirmedAt).getTime();
+        if (tNew > tPrev || (tNew === tPrev && r.id > prev.id)) {
+          byPaper.set(r.imageSha256, r);
+        }
+      }
+    }
+
+    const maxScore = task.maxScore;
+    let total = 0;
+    let skippedOutOfScale = 0;
+    let confirmed = 0;
+    let sumScore = 0;
+    let fullCount = 0;
+    let passCount = 0;
+    let lowCount = 0;
+    let driftSum = 0;
+    const bucketMap = new Map<number, number>();
+    const reasonMap = new Map<string, number>();
+
+    for (const r of byPaper.values()) {
+      const aiScore = r.aiScore ?? 0;
+      const effectiveScore = r.finalScore ?? aiScore;
+      // 任务改小满分后，超出当前满分的旧尺度记录不混入当前分布与满分率
+      if (effectiveScore > maxScore + 1e-6) {
+        skippedOutOfScale += 1;
+        continue;
+      }
+      total += 1;
+      sumScore += effectiveScore;
+      if (r.confirmedAt) {
+        confirmed += 1;
+        driftSum += Math.abs(effectiveScore - aiScore);
+      }
+      if (effectiveScore >= maxScore - 1e-6) fullCount += 1;
+      if (maxScore > 0 && effectiveScore / maxScore >= 0.6 - 1e-6) passCount += 1;
+      if (maxScore > 0 && effectiveScore / maxScore < 0.3) lowCount += 1;
+      const key = Math.round(effectiveScore * 100) / 100;
+      bucketMap.set(key, (bucketMap.get(key) ?? 0) + 1);
+
+      if (effectiveScore < maxScore - 1e-6 && Array.isArray(r.reasons)) {
+        for (const raw of r.reasons) {
+          const text = typeof raw === 'string' ? raw.trim() : '';
+          if (!text) continue;
+          reasonMap.set(text, (reasonMap.get(text) ?? 0) + 1);
+        }
+      }
+    }
+
+    const distribution = [...bucketMap.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([score, count]) => ({
+        score,
+        count,
+        ratio: total > 0 ? Math.round((count / total) * 1000) / 1000 : 0,
+      }));
+
+    const topReasons = [...reasonMap.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([reason, count]) => ({ reason, count }));
+
+    return {
+      taskId: task.id,
+      examTitle: task.examTitle,
+      questionNo: task.questionNo,
+      subject: task.subject,
+      maxScore,
+      total,
+      skippedOutOfScale,
+      confirmed,
+      avgScore: total > 0 ? Math.round((sumScore / total) * 100) / 100 : 0,
+      fullRate: total > 0 ? Math.round((fullCount / total) * 1000) / 1000 : 0,
+      passRate: total > 0 ? Math.round((passCount / total) * 1000) / 1000 : 0,
+      lowRate: total > 0 ? Math.round((lowCount / total) * 1000) / 1000 : 0,
+      avgDrift: confirmed > 0 ? Math.round((driftSum / confirmed) * 100) / 100 : null,
+      distribution,
+      topReasons,
+    };
+  }
+
+  async generateTaskAnalyticsReport(userId: number, taskId: number) {
+    // 统计与报告共用同一次读取的 task 对象，保证满分与题目口径一致
+    const task = await this.taskEntity(userId, taskId);
+    const stats = await this.computeTaskAnalytics(userId, task);
+    if (stats.total === 0) {
+      throw new BadRequestException('该题还没有符合当前满分的已完成评分记录，请先批改后再生成考情分析报告');
+    }
+    const profile = await this.flags.get<string>('model_profile', userId);
+    const report = await this.model.generateAnalyticsReport(
+      {
+        subject: task.subject,
+        examTitle: task.examTitle,
+        questionNo: task.questionNo,
+        questionType: task.questionType,
+        maxScore: task.maxScore,
+        questionText: task.questionText,
+        rubric: task.rubric,
+        total: stats.total,
+        avgScore: stats.avgScore,
+        fullRate: stats.fullRate,
+        passRate: stats.passRate,
+        lowRate: stats.lowRate,
+        distribution: stats.distribution,
+      },
+      profile,
+    );
+    return { stats, report };
   }
 }
