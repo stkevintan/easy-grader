@@ -79,12 +79,18 @@ interface CanonicalPointRow {
 function buildCanonicalRows(
   rubricList: RubricPoint[],
   aiPoints: VerdictPoint[],
+  aiScore: number,
   savedFinalPoints: TeacherPointAdjustment[] | null | undefined,
 ): CanonicalPointRow[] {
+  // 升级前的缓存记录没有持久化 points：非零分数时不能从全零基线重算总分，降级为只读
+  if (!aiPoints.length && aiScore > 0) return [];
   const aiById = new Map<string, VerdictPoint>();
   for (const p of aiPoints) {
     const rp = matchRubric(rubricList, p.rubric);
-    if (!rp) continue;
+    if (!rp) {
+      if (p.delta > 0) return [];
+      continue;
+    }
     // 若缓存结果是在修改 rubric 分值前评出的（满档分值或得分与当前 rubric 冲突），降级为只读避免混用版本重算
     if (p.delta > rp.score + 1e-6 || (p.level === 'full' && p.delta > 0 && Math.abs(p.delta - rp.score) > 1e-6)) {
       return [];
@@ -133,7 +139,7 @@ export function ResultView({ task, result: r }: Props) {
   const imgExpanded = useSignal(false);
   const aiPoints = r.points ?? [];
   const confirmedRubric = task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
-  const canonicalRows = confirmedRubric ? buildCanonicalRows(confirmedRubric.points, aiPoints, r.finalPoints) : [];
+  const canonicalRows = confirmedRubric ? buildCanonicalRows(confirmedRubric.points, aiPoints, r.score, r.finalPoints) : [];
   const editedPoints = useSignal<TeacherPointAdjustment[]>(canonicalRows.map((row) => row.initialEdited));
   const pointsTouched = useSignal(
     canonicalRows.some(

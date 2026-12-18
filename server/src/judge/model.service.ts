@@ -213,7 +213,7 @@ export function parseVerdict(
             : Math.min(Math.max(rawDelta, 0), task.maxScore);
       }
       points.push({
-        rubric: rubricKey.slice(0, 20),
+        rubric: rubricKey,
         level,
         delta,
         quote,
