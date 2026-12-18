@@ -2,10 +2,10 @@
  * 读取答卷图片：img / canvas / CSS 背景图 / 区域截图 四种方式，
  * 多张时纵向拼接，最后缩放并编码成 JPEG，控制上传体积。
  */
-import type { PicConfig } from '../shared/adapter-config';
+import type { PicConfig, ViewportRect } from '../shared/adapter-config';
 import { bg, type TaskImageOptions } from '../shared/protocol';
 import { cropRectToPixels, enhanceHandwritingPixels, normalizeCropRect } from './image-ops';
-import { isVisible, queryAll } from './dom';
+import { isVisible, PANEL_HOST_ID, queryAll } from './dom';
 
 export class CaptureError extends Error {}
 
@@ -54,12 +54,34 @@ export function backgroundUrl(el: Element): string | null {
   return m ? m[1] : null;
 }
 
+let panelHideCount = 0;
+let savedPanelVisibility = '';
+
+/** 截屏前临时隐藏扩展面板宿主并在完成后恢复，避免浮窗遮挡答卷笔迹；支持并发截屏引用计数 */
+async function captureTabWithoutPanel(): Promise<HTMLImageElement> {
+  const host = document.getElementById(PANEL_HOST_ID);
+  if (host) {
+    if (panelHideCount === 0) savedPanelVisibility = host.style.visibility;
+    panelHideCount++;
+    host.style.visibility = 'hidden';
+    await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  }
+  try {
+    return await loadImage(await bg<string>({ cmd: 'tab.capture' }));
+  } finally {
+    if (host) {
+      panelHideCount = Math.max(0, panelHideCount - 1);
+      if (panelHideCount === 0) host.style.visibility = savedPanelVisibility;
+    }
+  }
+}
+
 /** 可见区截图后按元素位置裁剪 */
 async function fromRegion(el: Element): Promise<string> {
   el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   await new Promise((r) => setTimeout(r, 150));
   const rect = el.getBoundingClientRect();
-  const shot = await loadImage(await bg<string>({ cmd: 'tab.capture' }));
+  const shot = await captureTabWithoutPanel();
   const scale = shot.naturalWidth / window.innerWidth;
   const sx = Math.max(0, rect.left * scale);
   const sy = Math.max(0, rect.top * scale);
@@ -83,20 +105,11 @@ async function readOne(el: HTMLElement, type: PicConfig['type']): Promise<string
   if (type === 'canvas') {
     const canvas = el instanceof HTMLCanvasElement ? el : el.querySelector('canvas');
     if (!canvas) throw new CaptureError('答卷区域里没有 canvas');
-    // insert.ts 记录的原始图片地址通常比画到面板上的 canvas 分辨率高，优先用原图
-    const src = canvas.getAttribute('data-eg-src');
-    if (src) {
-      try {
-        return await fromUrl(src);
-      } catch (e) {
-        console.warn('[EasyGrader] 原图下载失败，回退到 canvas', e);
-      }
-    }
     try {
       return canvas.toDataURL('image/png');
     } catch {
-      // 画布被跨域图片污染：用 insert.js 记录的原图地址，否则退回截图
-      return src ? fromUrl(src) : fromRegion(canvas);
+      // 画布被跨域图片污染读不到像素时，直接退回可见区截图，不下载可能裁切/权限不一致的原图
+      return fromRegion(canvas);
     }
   }
   const img = el instanceof HTMLImageElement ? el : el.querySelector('img');
@@ -118,8 +131,8 @@ async function compose(dataUrls: string[], opts?: TaskImageOptions): Promise<str
   const stitch = opts?.stitch === 'horizontal' ? 'horizontal' : 'vertical';
   const enhance = Boolean(opts?.enhance);
 
-  // 单张原图且无需裁剪/增强、尺寸和体积都在上限内时直接使用原图，避免二次 JPEG 压缩损伤笔画
-  if (dataUrls.length === 1 && !crop && !enhance) {
+  // 单张原图且为服务端直接支持的格式（PNG/JPEG/WebP）、无需裁剪/增强、尺寸和体积都在上限内时原样上传
+  if (dataUrls.length === 1 && !crop && !enhance && /^data:image\/(?:png|jpeg|webp);base64,/i.test(dataUrls[0])) {
     const img = imgs[0];
     if (
       img.naturalWidth <= MAX_WIDTH &&
@@ -233,7 +246,25 @@ async function waitForPics(cfg: PicConfig, timeoutMs: number): Promise<HTMLEleme
   }
 }
 
+/** 按用户在网页上拖拽框选的视口归一化矩形直接截屏裁剪 */
+async function fromViewportRect(rect: ViewportRect): Promise<string> {
+  const shot = await captureTabWithoutPanel();
+  const sx = Math.max(0, Math.round(rect.x * shot.naturalWidth));
+  const sy = Math.max(0, Math.round(rect.y * shot.naturalHeight));
+  const sw = Math.min(shot.naturalWidth - sx, Math.round(rect.w * shot.naturalWidth));
+  const sh = Math.min(shot.naturalHeight - sy, Math.round(rect.h * shot.naturalHeight));
+  if (sw < 10 || sh < 10) throw new CaptureError('框选范围过小，请重新在网页上画框');
+  const c = document.createElement('canvas');
+  c.width = sw;
+  c.height = sh;
+  c.getContext('2d')!.drawImage(shot, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c.toDataURL('image/png');
+}
+
 export async function captureAnswer(cfg: PicConfig, opts?: TaskImageOptions): Promise<string> {
+  if (cfg.type === 'region' && cfg.rect) {
+    return compose([await fromViewportRect(cfg.rect)], opts);
+  }
   const parts: string[] = [];
   for (const el of await waitForPics(cfg, 3000)) parts.push(await readOne(el, cfg.type));
   return compose(parts, opts);
@@ -244,6 +275,10 @@ export async function captureAnswerPreview(
   cfg: PicConfig,
   opts?: Pick<TaskImageOptions, 'stitch' | 'enhance'>,
 ): Promise<{ dataUrl: string; count: number }> {
+  if (cfg.type === 'region' && cfg.rect) {
+    const dataUrl = await compose([await fromViewportRect(cfg.rect)], { stitch: opts?.stitch, enhance: opts?.enhance });
+    return { dataUrl, count: 1 };
+  }
   const parts: string[] = [];
   for (const el of await waitForPics(cfg, 3000)) parts.push(await readOne(el, cfg.type));
   const dataUrl = await compose(parts, { stitch: opts?.stitch, enhance: opts?.enhance });

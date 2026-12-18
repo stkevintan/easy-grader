@@ -8,6 +8,7 @@
 import type { BgRequest, BgResponse, ClientFlags, FlagsResult, PublicUser, Settings } from './shared/protocol';
 import { DEFAULT_SETTINGS, SAFE_FLAGS, safeConsolePath } from './shared/protocol';
 import { validateAdapterConfig } from './shared/adapter-config';
+import { resolveImageMime } from './shared/image-mime';
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -122,11 +123,42 @@ async function fetchFlags(): Promise<FlagsResult> {
 
 const qs = (o: Record<string, string>) => new URLSearchParams(o).toString();
 
-async function blobToDataUrl(blob: Blob): Promise<string> {
-  const buf = new Uint8Array(await blob.arrayBuffer());
+function bytesToDataUrl(buf: Uint8Array, mime: string): string {
   let bin = '';
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-  return `data:${blob.type || 'image/png'};base64,${btoa(bin)}`;
+  return `data:${mime};base64,${btoa(bin)}`;
+}
+
+async function readBytesWithLimit(res: Response, maxBytes: number): Promise<Uint8Array> {
+  if (!res.body) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) throw new Error('答卷图片过大');
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('答卷图片过大');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /**
@@ -142,11 +174,12 @@ async function fetchImage(url: string, tabUrl: string | undefined): Promise<stri
     signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) throw new Error(`下载答卷图片失败（HTTP ${res.status}）`);
-  const type = res.headers.get('content-type') || '';
-  if (!type.startsWith('image/')) throw new Error('目标不是图片');
-  const blob = await res.blob();
-  if (blob.size > MAX_IMAGE_BYTES) throw new Error('答卷图片过大');
-  return blobToDataUrl(blob);
+  const contentLength = Number(res.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) throw new Error('答卷图片过大');
+  const buf = await readBytesWithLimit(res, MAX_IMAGE_BYTES);
+  const mime = resolveImageMime(res.headers.get('content-type'), buf);
+  if (!mime) throw new Error('目标不是图片');
+  return bytesToDataUrl(buf, mime);
 }
 
 // ---------- 站点启用：动态注册内容脚本 ----------
@@ -353,12 +386,18 @@ async function handle(req: BgRequest, sender: Sender): Promise<unknown> {
       if (!sender.tab) throw new Error('只能由页面发起');
       return fetchImage(req.url, sender.tab.url);
     case 'tab.capture': {
-      if (!sender.tab?.windowId) throw new Error('只能由页面发起');
+      if (!sender.tab?.windowId || sender.tab.id === undefined) throw new Error('只能由页面发起');
+      const [activeBefore] = await chrome.tabs.query({ active: true, windowId: sender.tab.windowId });
+      if (activeBefore?.id !== sender.tab.id) throw new Error('请切回阅卷标签页后再截图');
+      let shot: string;
       try {
-        return await chrome.tabs.captureVisibleTab(sender.tab.windowId, { format: 'png' });
+        shot = await chrome.tabs.captureVisibleTab(sender.tab.windowId, { format: 'png' });
       } catch {
         throw new Error('截图失败：请先点击浏览器工具栏上的 Easy Grader 图标授权当前页面，再重试');
       }
+      const [activeAfter] = await chrome.tabs.query({ active: true, windowId: sender.tab.windowId });
+      if (activeAfter?.id !== sender.tab.id) throw new Error('截图期间切换了标签页，请切回阅卷标签页后重试');
+      return shot;
     }
     case 'site.list':
       return (await store.get()).sites ?? [];
