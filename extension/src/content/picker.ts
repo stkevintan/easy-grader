@@ -4,6 +4,7 @@
  * - Esc 取消
  * - 面板内的点击不拦截
  */
+import type { ViewportRect } from '../shared/adapter-config';
 import { PANEL_HOST_ID } from './dom';
 
 export interface PickOptions {
@@ -134,4 +135,103 @@ export function observeInput(timeoutMs = 120000): Promise<HTMLInputElement | HTM
 export function closestWhere(el: HTMLElement | null, pred: (e: HTMLElement) => boolean, maxDepth = 6): HTMLElement | null {
   for (let n = el, d = 0; n && d <= maxDepth; n = n.parentElement, d++) if (pred(n)) return n;
   return null;
+}
+
+/**
+ * 网页拖拽画框选区：让用户直接在当前阅卷页面上按住鼠标左键拉出一个矩形，
+ * 返回相对视口宽高的归一化坐标（0~1），Esc 取消返回 null。
+ */
+export function pickViewportRect(hint = '在网页上按住左键拖拽，框选要识别的答卷区域'): Promise<ViewportRect | null> {
+  cancelPick();
+  return new Promise((resolvePromise) => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText =
+      'position:fixed;inset:0;z-index:2147483645;cursor:crosshair;background:rgba(15,23,42,.18);user-select:none';
+    const box = document.createElement('div');
+    box.style.cssText =
+      'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #2563eb;background:rgba(37,99,235,.15);border-radius:3px;display:none';
+    const tip = document.createElement('div');
+    tip.style.cssText =
+      'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:2147483647;background:#1e293b;color:#fff;padding:8px 14px;border-radius:8px;font:14px/1.4 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.25);pointer-events:none;max-width:80vw';
+    tip.textContent = `${hint}（Esc 取消）`;
+    document.documentElement.append(overlay, box, tip);
+
+    let startX = 0;
+    let startY = 0;
+    let dragging = false;
+
+    const updateBox = (x1: number, y1: number, x2: number, y2: number) => {
+      const left = Math.max(0, Math.min(x1, x2));
+      const top = Math.max(0, Math.min(y1, y2));
+      const right = Math.min(window.innerWidth, Math.max(x1, x2));
+      const bottom = Math.min(window.innerHeight, Math.max(y1, y2));
+      const w = right - left;
+      const h = bottom - top;
+      Object.assign(box.style, { display: 'block', left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px` });
+      box.style.borderColor = w >= 40 && h >= 30 ? '#2563eb' : '#dc2626';
+      tip.textContent = `框选范围：${Math.round(w)} × ${Math.round(h)} px（松开确认，Esc 取消）`;
+      return { left, top, w, h };
+    };
+
+    const onDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      updateBox(startX, startY, startX, startY);
+    };
+
+    const onMove = (e: MouseEvent) => {
+      if (!dragging) return;
+      e.preventDefault();
+      updateBox(startX, startY, e.clientX, e.clientY);
+    };
+
+    const onUp = (e: MouseEvent) => {
+      if (!dragging) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragging = false;
+      const { left, top, w, h } = updateBox(startX, startY, e.clientX, e.clientY);
+      if (w < 40 || h < 30 || window.innerWidth <= 0 || window.innerHeight <= 0) {
+        box.style.display = 'none';
+        tip.textContent = '框选区域太小（至少 40×30 像素），请重新拖拽框选（Esc 取消）';
+        return;
+      }
+      const round4 = (v: number) => Math.round(v * 10000) / 10000;
+      const x = round4(Math.max(0, Math.min(1, left / window.innerWidth)));
+      const y = round4(Math.max(0, Math.min(1, top / window.innerHeight)));
+      const nw = round4(Math.min(1 - x, w / window.innerWidth));
+      const nh = round4(Math.min(1 - y, h / window.innerHeight));
+      done({ x, y, w: nw, h: nh });
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        done(null);
+      }
+    };
+
+    overlay.addEventListener('mousedown', onDown);
+    window.addEventListener('mousemove', onMove, true);
+    window.addEventListener('mouseup', onUp, true);
+    window.addEventListener('keydown', onKey, true);
+
+    function done(rect: ViewportRect | null) {
+      overlay.removeEventListener('mousedown', onDown);
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('mouseup', onUp, true);
+      window.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      box.remove();
+      tip.remove();
+      active = null;
+      resolvePromise(rect);
+    }
+    active = () => done(null);
+  });
 }

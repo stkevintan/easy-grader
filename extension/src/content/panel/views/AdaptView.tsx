@@ -5,7 +5,7 @@ import { useSignal } from '@preact/signals';
 import type { AdapterConfig } from '../../../shared/adapter-config';
 import { captureAnswer } from '../../capture';
 import { readPaperInfo } from '../../adapter';
-import { COMMON_PLATFORM_TIPS, pickPics, pickScoreButtons, pickScoreInput, pickSubmit, pickText, testScoreAndJump } from '../../wizard';
+import { COMMON_PLATFORM_TIPS, countMatchedPics, pickPics, pickScoreButtons, pickScoreInput, pickSubmit, pickText, testScoreAndJump } from '../../wizard';
 import { notice, preset, settings, state, isPicking } from '../store';
 import { lookupTask, saveDraft } from '../controller';
 
@@ -128,6 +128,12 @@ export function AdaptView({ draft }: Props) {
       ? (d.scoreInput.selectors.length > 1 ? `输入框 ×${d.scoreInput.selectors.length}` : '输入框')
       : '打分板';
 
+  const picStatus = !d.pics.selectors.length
+    ? '未选择'
+    : d.pics.type === 'region' && d.pics.rect
+      ? `网页画框（${Math.round(d.pics.rect.w * 100)}%×${Math.round(d.pics.rect.h * 100)}%）`
+      : `${d.pics.type}${d.pics.multiple ? ' · 多块拼接' : ''}（当前命中 ${countMatchedPics(d)} 块）`;
+
   return (
     <div class={picking.value ? 'picking' : ''}>
       <div class="field-head">
@@ -136,13 +142,13 @@ export function AdaptView({ draft }: Props) {
           <button type="button" class="link" onClick={applyLastDraft}>沿用上次引导配置</button>
         )}
       </div>
-      <p class="muted">按顺序点出页面上的几个位置。点选时不会真的给分或提交。</p>
+      <p class="muted">按顺序点出页面上的几个位置；「区域截图」支持直接在网页上拖拽画框。点选时不会真的给分或提交。</p>
       <ol class="steps">
         {step('1. 答卷图片',
           d.pics.selectors.length > 0,
-          d.pics.selectors.length ? `${d.pics.type}${d.pics.multiple ? ' ×多张' : ''}` : '未选择',
-          small('点选', run(() => pickPics(d, false))),
-          small('区域截图', run(() => pickPics(d, true))),
+          picStatus,
+          small('点选元素', run(() => pickPics(d, false))),
+          small('区域截图（画框）', run(() => pickPics(d, true))),
         )}
         {step('2. 给分位置', hasScore,
           scoreStatus,

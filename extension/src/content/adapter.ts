@@ -96,6 +96,41 @@ export async function confirmUnchanged(cfg: AdapterConfig, expected: string, set
 
 /** 每张答卷图各自的指纹；找不到答卷时返回空数组 */
 export function fingerprintParts(cfg: AdapterConfig): string[] {
+  // 网页拖拽画框模式：优先对框内可见的 canvas / img 取指纹，确保切卷后能准确感知画面变化
+  if (cfg.pics.type === 'region' && cfg.pics.rect) {
+    const rect = cfg.pics.rect;
+    const vx1 = rect.x * window.innerWidth;
+    const vy1 = rect.y * window.innerHeight;
+    const vx2 = (rect.x + rect.w) * window.innerWidth;
+    const vy2 = (rect.y + rect.h) * window.innerHeight;
+    const inside = queryAll(['canvas, img'])
+      .filter(isVisible)
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.right > vx1 && r.left < vx2 && r.bottom > vy1 && r.top < vy2;
+      });
+    if (inside.length > 0) {
+      return inside.map((el) => {
+        if (el instanceof HTMLImageElement) {
+          const src = el.currentSrc || el.src;
+          if (!el.complete || !el.naturalWidth) return `${src}#loading`;
+          try {
+            return `${src}#${pixelHash(el, el.naturalWidth, el.naturalHeight)}`;
+          } catch {
+            return src;
+          }
+        }
+        const canvas = el as HTMLCanvasElement;
+        const tainted = canvas.getAttribute('data-eg-src');
+        if (!canvas.width || !canvas.height) return tainted ?? '';
+        try {
+          return `${canvas.width}x${canvas.height}:${pixelHash(canvas, canvas.width, canvas.height)}`;
+        } catch {
+          return tainted ?? `${canvas.width}x${canvas.height}`;
+        }
+      });
+    }
+  }
   let els: HTMLElement[];
   try {
     els = picElements(cfg.pics);

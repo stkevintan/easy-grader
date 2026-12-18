@@ -2,7 +2,7 @@
  * 读取答卷图片：img / canvas / CSS 背景图 / 区域截图 四种方式，
  * 多张时纵向拼接，最后缩放并编码成 JPEG，控制上传体积。
  */
-import type { PicConfig } from '../shared/adapter-config';
+import type { PicConfig, ViewportRect } from '../shared/adapter-config';
 import { bg, type TaskImageOptions } from '../shared/protocol';
 import { cropRectToPixels, enhanceHandwritingPixels, normalizeCropRect } from './image-ops';
 import { isVisible, queryAll } from './dom';
@@ -233,7 +233,25 @@ async function waitForPics(cfg: PicConfig, timeoutMs: number): Promise<HTMLEleme
   }
 }
 
+/** 按用户在网页上拖拽框选的视口归一化矩形直接截屏裁剪 */
+async function fromViewportRect(rect: ViewportRect): Promise<string> {
+  const shot = await loadImage(await bg<string>({ cmd: 'tab.capture' }));
+  const sx = Math.max(0, Math.round(rect.x * shot.naturalWidth));
+  const sy = Math.max(0, Math.round(rect.y * shot.naturalHeight));
+  const sw = Math.min(shot.naturalWidth - sx, Math.round(rect.w * shot.naturalWidth));
+  const sh = Math.min(shot.naturalHeight - sy, Math.round(rect.h * shot.naturalHeight));
+  if (sw < 10 || sh < 10) throw new CaptureError('框选范围过小，请重新在网页上画框');
+  const c = document.createElement('canvas');
+  c.width = sw;
+  c.height = sh;
+  c.getContext('2d')!.drawImage(shot, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c.toDataURL('image/png');
+}
+
 export async function captureAnswer(cfg: PicConfig, opts?: TaskImageOptions): Promise<string> {
+  if (cfg.type === 'region' && cfg.rect) {
+    return compose([await fromViewportRect(cfg.rect)], opts);
+  }
   const parts: string[] = [];
   for (const el of await waitForPics(cfg, 3000)) parts.push(await readOne(el, cfg.type));
   return compose(parts, opts);
@@ -244,6 +262,10 @@ export async function captureAnswerPreview(
   cfg: PicConfig,
   opts?: Pick<TaskImageOptions, 'stitch' | 'enhance'>,
 ): Promise<{ dataUrl: string; count: number }> {
+  if (cfg.type === 'region' && cfg.rect) {
+    const dataUrl = await compose([await fromViewportRect(cfg.rect)], { stitch: opts?.stitch, enhance: opts?.enhance });
+    return { dataUrl, count: 1 };
+  }
   const parts: string[] = [];
   for (const el of await waitForPics(cfg, 3000)) parts.push(await readOne(el, cfg.type));
   const dataUrl = await compose(parts, { stitch: opts?.stitch, enhance: opts?.enhance });

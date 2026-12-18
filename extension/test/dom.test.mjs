@@ -12,7 +12,8 @@ const entry = `
   import * as dom from './src/content/dom';
   import * as adapter from './src/content/adapter';
   import * as wizard from './src/content/wizard';
-  window.__t = { dom, adapter, wizard };
+  import * as cfgMod from './src/shared/adapter-config';
+  window.__t = { dom, adapter, wizard, cfgMod };
 `;
 
 const { outputFiles } = await build({
@@ -386,4 +387,35 @@ test('detectPicType：点到 img / canvas / 背景图 / 容器', () => {
 test('面板宿主内的元素不会被选择器命中', () => {
   const { t } = page(`<div id="easy-grader-host"><input id="score" /></div>`);
   assert.equal(t.dom.queryOne(['#score']), null);
+});
+
+test('groupSelector：重复 id="canvas" 的多个容器能命中全部 canvas', () => {
+  const { doc, t } = page(`
+    <div class="wrap">
+      <div id="canvas"><canvas></canvas></div>
+      <div id="canvas"><canvas></canvas></div>
+    </div>
+  `);
+  const firstCanvas = doc.querySelector('canvas');
+  const sel = t.dom.groupSelector(firstCanvas);
+  assert.equal(sel, '#canvas canvas');
+  assert.equal(doc.querySelectorAll(sel).length, 2);
+  assert.equal(t.wizard.countMatchedPics(baseCfg({ pics: { selectors: [sel], type: 'canvas', multiple: true } })), 2);
+});
+
+test('validateAdapterConfig：校验网页画框区域 pics.rect 的合法与非法范围', () => {
+  const { t } = page('');
+  const ok = baseCfg({ pics: { selectors: ['body'], type: 'region', multiple: false, rect: { x: 0.05, y: 0.1, w: 0.7, h: 0.6 } } });
+  assert.equal(t.cfgMod.validateAdapterConfig(ok), null);
+  assert.equal(t.wizard.countMatchedPics(ok), 1);
+
+  for (const badRect of [
+    { x: -0.1, y: 0, w: 0.5, h: 0.5 },
+    { x: 0.5, y: 0.5, w: 0.6, h: 0.5 },
+    { x: 0.1, y: 0.1, w: 0, h: 0.5 },
+    { x: 0.1, y: 0.1, w: 0.5, h: NaN },
+  ]) {
+    const bad = baseCfg({ pics: { selectors: ['body'], type: 'region', multiple: false, rect: badRect } });
+    assert.match(t.cfgMod.validateAdapterConfig(bad) ?? '', /pics\.rect/);
+  }
 });

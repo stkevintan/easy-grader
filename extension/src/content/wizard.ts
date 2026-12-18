@@ -6,7 +6,7 @@ import type { AdapterConfig, PicType } from '../shared/adapter-config';
 import { fingerprintParts, readScore, setScore, submit, typeScore, verifyScore, waitForNext } from './adapter';
 import { backgroundUrl } from './capture';
 import { groupSelector, isVisible, queryAll, readText, uniqueSelector } from './dom';
-import { closestWhere, observeInput, pickElement } from './picker';
+import { closestWhere, observeInput, pickElement, pickViewportRect } from './picker';
 
 export const COMMON_PLATFORM_TIPS: readonly string[] = [
   '建议开启全屏或放大答卷视图，避免字迹过小影响识别',
@@ -50,22 +50,40 @@ export function emptyConfig(): AdapterConfig {
   };
 }
 
-/** 第 1 步：答卷图片。返回 null 表示取消 */
+/** 统计当前答卷选择器在页面上命中的可见元素数（网页画框模式固定返回 1） */
+export function countMatchedPics(cfg: AdapterConfig): number {
+  if (!cfg.pics.selectors.length) return 0;
+  if (cfg.pics.type === 'region' && cfg.pics.rect) return 1;
+  const els = queryAll(cfg.pics.selectors).filter(isVisible);
+  return cfg.pics.multiple ? els.length : Math.min(1, els.length);
+}
+
+/** 第 1 步（网页画框区域截图）：让用户直接在页面上拖拽框选答卷识别范围。返回 null 表示取消 */
+export async function pickPicRect(cfg: AdapterConfig): Promise<string | null> {
+  const rect = await pickViewportRect('在网页上按住左键拖拽，框选要识别的答卷区域');
+  if (!rect) return null;
+  cfg.pics = { selectors: ['body'], type: 'region', multiple: false, rect };
+  return `已框选网页识别区域（宽 ${Math.round(rect.w * 100)}% × 高 ${Math.round(rect.h * 100)}%）`;
+}
+
+/** 第 1 步：答卷图片。asRegion=true 时走网页拖拽画框区域截图；false 时点选图片/画布元素（默认合并同类多图）。返回 null 表示取消 */
 export async function pickPics(cfg: AdapterConfig, asRegion: boolean): Promise<string | null> {
+  if (asRegion) return pickPicRect(cfg);
   const el = await pickElement({
-    hint: asRegion ? '点击答卷所在的区域（将对该区域截图）' : '点击学生答卷图片',
-    resolve: (e) => (asRegion ? e : detectPicType(e)?.el ?? e),
+    hint: '点击学生答卷图片',
+    resolve: (e) => detectPicType(e)?.el ?? e,
     accept: (e) => {
       const r = e.getBoundingClientRect();
       if (r.width < 80 || r.height < 40) return '这个元素太小，不像答卷';
-      if (!asRegion && !detectPicType(e)) return '这里没有图片/画布，可改用「区域截图」';
+      if (!detectPicType(e)) return '这里没有图片/画布，可改用「区域截图」直接画框';
       return true;
     },
   });
   if (!el) return null;
-  const type: PicType = asRegion ? 'region' : detectPicType(el)!.type;
+  const type: PicType = detectPicType(el)!.type;
   const sel = uniqueSelector(el);
-  // 同一选择器去掉序号后如果命中多个同类元素（多页答卷），提示用户
+  // 同一选择器去掉序号/重复 id 后如果命中多个同类元素（多页/多块答卷），用组选择器；
+  // 默认开启 multiple: true，这样在单页题适配后翻到多块题（如多个 <div id="canvas">）也能全部拼齐。
   const group = groupSelector(el);
   const many = (() => {
     try {
@@ -74,8 +92,8 @@ export async function pickPics(cfg: AdapterConfig, asRegion: boolean): Promise<s
       return 1;
     }
   })();
-  cfg.pics = { selectors: many > 1 ? [group] : [sel], type, multiple: many > 1 };
-  return many > 1 ? `已选择答卷（${type}，检测到 ${many} 张，会自动拼接）` : `已选择答卷（${type}）`;
+  cfg.pics = { selectors: many > 1 ? [group] : [sel], type, multiple: true };
+  return many > 1 ? `已选择答卷（${type}，检测到 ${many} 块，会自动拼接）` : `已选择答卷（${type}，已开启多块自动拼接）`;
 }
 
 /** 第 2 步（输入框模式）：让用户在平台分数框里真实输入一次；append=true 时用于一页多题分步追加给分框 */

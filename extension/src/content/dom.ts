@@ -159,13 +159,32 @@ export function fullPath(el: Element): string {
 }
 
 /**
- * 为一组同类元素（例如打分板上的所有分数按钮）生成一个能同时命中它们的选择器：
- * 以用户点到的那个为样本，取「最近的共同容器 + 样本自身的 tag/class」。
+ * 为一组同类元素（例如打分板上的所有分数按钮、或重复 id="canvas" 的多块答卷容器）生成一个能同时命中它们的选择器：
+ * 优先检查样本或近期祖先是否存在「重复 id」或「共同容器 + 样本自身 tag/class」。
  */
 export function groupSelector(sample: Element): string {
   const tag = sample.tagName.toLowerCase();
   const cls = stableClasses(sample);
   const self = cls.length ? `${tag}.${cls.map(cssEscape).join('.')}` : tag;
+
+  // 某些阅卷平台会给多块答卷容器重复使用同一个 id（如多个 <div id="canvas"><canvas/></div>）：
+  // 优先返回 `#<id> <self>` 或 `#<id>`，即使当前页面只有 1 块，翻到 2 块题时也能全部命中。
+  if (sample.id && !unstable(sample.id)) {
+    const idSel = `#${cssEscape(sample.id)}`;
+    try {
+      if (document.querySelectorAll(idSel).length >= 2) return idSel;
+    } catch { /* ignore */ }
+  }
+  let anc: Element | null = sample.parentElement;
+  for (let depth = 0; anc && anc !== document.body && depth < 3; depth++, anc = anc.parentElement) {
+    if (anc.id && !unstable(anc.id)) {
+      const sel = `#${cssEscape(anc.id)} ${self}`;
+      try {
+        if (document.querySelectorAll(sel).length >= 2) return sel;
+      } catch { /* ignore */ }
+    }
+  }
+
   let container: Element | null = sample.parentElement;
   for (let depth = 0; container && container !== document.body && depth < 4; depth++, container = container.parentElement) {
     const siblings = container.querySelectorAll(self);

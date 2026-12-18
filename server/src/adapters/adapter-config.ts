@@ -9,11 +9,21 @@ export type PicType = 'img' | 'canvas' | 'background' | 'region';
 export type ScoreMode = 'input' | 'buttons';
 export type ClickType = 'click' | 'events';
 
+export interface ViewportRect {
+  /** 相对视口宽高的归一化坐标（0~1） */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface PicConfig {
   selectors: string[];
   type: PicType;
   /** 命中多个元素时是否全部拼接（多页答卷） */
   multiple: boolean;
+  /** type='region' 时可选的网页视口框选范围（归一化 0~1），存在时直接按该矩形截取可见区 */
+  rect?: ViewportRect;
 }
 
 export interface TextSource {
@@ -69,6 +79,25 @@ export function validateAdapterConfig(v: unknown): string | null {
   if (!c.pics || !isStrArr(c.pics.selectors) || c.pics.selectors.length === 0) return '缺少答卷图片选择器';
   if (!['img', 'canvas', 'background', 'region'].includes(c.pics.type)) return 'pics.type 不合法';
   if (typeof c.pics.multiple !== 'boolean') return 'pics.multiple 必须是布尔值';
+  if (c.pics.rect !== undefined) {
+    const r = c.pics.rect;
+    if (
+      !r ||
+      typeof r !== 'object' ||
+      !Number.isFinite(r.x) ||
+      !Number.isFinite(r.y) ||
+      !Number.isFinite(r.w) ||
+      !Number.isFinite(r.h) ||
+      r.x < 0 ||
+      r.y < 0 ||
+      r.w <= 0 ||
+      r.h <= 0 ||
+      r.x + r.w > 1.001 ||
+      r.y + r.h > 1.001
+    ) {
+      return 'pics.rect 不合法';
+    }
+  }
   if (!['input', 'buttons'].includes(c.scoreMode)) return 'scoreMode 不合法';
   if (!c.scoreInput || !isStrArr(c.scoreInput.selectors)) return 'scoreInput 不合法';
   if (!c.scoreButtons || !isStrArr(c.scoreButtons.selectors)) return 'scoreButtons 不合法';
