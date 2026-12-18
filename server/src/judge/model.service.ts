@@ -15,8 +15,9 @@ export type PointLevel = 'full' | 'partial' | 'none';
  * 3：引用忽略「（划掉：…）」标注；明确要点句是得分单位、标准里的典型事例也算依据
  * 4：majorInput 指向参考答案/题干时，额外带上 question.content.command 作为评分细则
  * 5：零基举证 + 先挑刺后定档（quote→missing→level→delta）、严打空泛套话与辛苦分、OCR 禁改错别字、已确认 rubricPoints 代码硬算分
+ * 6：第一阶段识图附带题目/材料背景（严格隔离参考答案与评分标准），辅助辨认潦草专有名词与连笔字
  */
-export const PROMPT_VERSION = 5;
+export const PROMPT_VERSION = 6;
 
 /** 模型对评分标准中某一个点的判定；quote 必须能在转录文字里找到原文 */
 export interface VerdictPoint {
@@ -249,15 +250,41 @@ export function parseVerdict(
   };
 }
 
-/** 第一阶段：只转录，不带题目、参考答案和评分标准，避免模型按得分点“补全”文字 */
-export function buildOcrPrompt(keywords?: string): string {
+export interface OcrContext {
+  subject?: string;
+  resource?: string;
+  title?: string;
+  target?: string;
+}
+
+const OCR_RESOURCE_MAX_CHARS = 1500;
+const OCR_TITLE_MAX_CHARS = 600;
+
+/** 提取识图阶段可用的题目背景（严格排除参考答案、评分标准、细则等，防止按得分点脑补放水） */
+export function extractOcrContext(task: GradingTask): OcrContext {
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const content = task.question?.content ?? {};
+  const majorKey = task.majorInput?.key;
+  const resource = majorKey === 'resource' ? '' : text(content.resource);
+  const title = majorKey === 'title' ? '' : text(content.title) || text(task.questionText);
+  const target = majorKey === 'target' ? '' : text(content.target);
+  return {
+    subject: text(task.subject) || undefined,
+    resource: resource || undefined,
+    title: title || undefined,
+    target: target && target !== title ? target : undefined,
+  };
+}
+
+/** 第一阶段：识图转录。仅可带题目/材料背景（严格不带参考答案和评分标准），避免按得分点“补全”文字 */
+export function buildOcrPrompt(keywords?: string, ctx?: OcrContext): string {
   const kw = keywords?.trim();
   const lines = [
     '请逐字转录图片中学生手写的答卷内容。',
     '要求：',
     '1. 只转录学生手写的内容，忽略印刷的题目、题号、分值、页眉页脚。',
-    '2. 只写你确实能看清的字；无法辨认的字用 □ 代替，看不清几个字就写几个 □。',
-    '3. 严禁根据常识、上下文或常见表述补全任何词语，宁可写 □。',
+    '2. 只转录纸面上实际写出的字；遇到笔画粘连的潦草连笔字，可结合字形笔画、基本汉语构词与下方题目背景辨认；完全无法辨认的字用 □ 代替，看不清几个字就写几个 □。',
+    '3. 严禁凭空补写、续写学生未写出的词语或句子；只辨认已写出的潦草字迹，宁可写 □ 也不要编造。',
     '4. 忠实保留学生写出的错别字、漏字和病句，严禁自动纠正错别字或润色语句。',
     '5. 保留学生原有的序号和换行；划掉的内容用「（划掉：…）」标出。',
     '6. 如果图片中没有手写内容，只输出：（空白）',
@@ -265,6 +292,21 @@ export function buildOcrPrompt(keywords?: string): string {
   if (kw) {
     lines.push(
       `7. 以下为老师提供的可能出现的参考关键词，仅当手写字迹潦草且笔画字形与关键词高度吻合时可参考辨认，严禁凭空编造答卷中未写出的词：${kw}`,
+    );
+  }
+  const bgLines: string[] = [];
+  const subject = ctx?.subject?.trim();
+  const resource = ctx?.resource?.trim();
+  const title = ctx?.title?.trim();
+  const target = ctx?.target?.trim();
+  if (subject) bgLines.push(`学科：${subject}`);
+  if (resource) bgLines.push(`材料：${resource.slice(0, OCR_RESOURCE_MAX_CHARS)}`);
+  if (title) bgLines.push(`题目：${title.slice(0, OCR_TITLE_MAX_CHARS)}`);
+  if (target && target !== title) bgLines.push(`题目目标：${target.slice(0, OCR_TITLE_MAX_CHARS)}`);
+  if (bgLines.length) {
+    lines.push(
+      '【题目背景（仅用于辅助辨认潦草专有名词与连笔字形，严禁照抄题目或凭空补全学生未写出的内容）】',
+      ...bgLines,
     );
   }
   lines.push('直接输出转录文字，不要解释，不要输出 JSON。');
@@ -449,7 +491,7 @@ export class ModelService implements OnModuleInit {
         }
         const rawTaskKw = task.question?.content?.keywords;
         const effectiveKw = ocrKeywords?.trim() || (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
-        const ocrPrompt = buildOcrPrompt(effectiveKw);
+        const ocrPrompt = buildOcrPrompt(effectiveKw, extractOcrContext(task));
         const ocrStarted = Date.now();
         try {
           const r = await this.withRetry('识别答卷', () => {
