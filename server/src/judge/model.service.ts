@@ -1,5 +1,5 @@
 import { BadGatewayException, Inject, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
-import { APP_CONFIG, AppConfig, ModelConfig } from '../config';
+import { APP_CONFIG, AppConfig, ModelConfig, resolveOcrModelConfig } from '../config';
 import { ModelProfilesService } from './model-profiles.service';
 import type { GradingTask } from '../entities';
 import { TraceInput, TraceResponse, TraceService } from '../trace/trace.service';
@@ -325,6 +325,7 @@ export class ModelService implements OnModuleInit {
       // 第一阶段：纯转录。提示词里没有题目、参考答案和评分标准，避免模型按得分点补全文字
       let transcript = '';
       if (this.cfg.ocr.twoPass) {
+        const ocrM = resolveOcrModelConfig(m);
         const rawTaskKw = task.question?.content?.keywords;
         const effectiveKw = ocrKeywords?.trim() || (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
         const ocrPrompt = buildOcrPrompt(effectiveKw);
@@ -332,7 +333,7 @@ export class ModelService implements OnModuleInit {
         try {
           const r = await this.withRetry('识别答卷', () => {
             attempts += 1;
-            return this.requestCompletion(m, imageDataUrl, ocrPrompt, m.ocrReasoningEffort);
+            return this.requestCompletion(ocrM, imageDataUrl, ocrPrompt, ocrM.ocrReasoningEffort);
           });
           transcript = r.text.trim().slice(0, 4000);
           ocr = {
@@ -360,7 +361,7 @@ export class ModelService implements OnModuleInit {
             ocrText: transcript || '（空白）',
             reasons: ['图片中没有可辨认的手写答案'],
             comment: '未识别到作答',
-            model: ocr.response?.model || m.name,
+            model: ocr.response?.model || ocrM.name,
           };
           await this.trace.save({
             recordId,
@@ -621,8 +622,9 @@ export class ModelService implements OnModuleInit {
       '2. 忽略无关水印、页码和装饰边框。',
       '3. 直接输出提取后的纯文本，不要添加任何开场白、解释或 Markdown 代码块包裹。',
     ].join('\n');
+    const ocrM = resolveOcrModelConfig(m);
     const r = await this.withRetry('识图输入', () =>
-      this.requestCompletion(m, imageDataUrl, prompt, m.ocrReasoningEffort),
+      this.requestCompletion(ocrM, imageDataUrl, prompt, ocrM.ocrReasoningEffort),
     );
     return { text: r.text.trim().slice(0, 8000) };
   }

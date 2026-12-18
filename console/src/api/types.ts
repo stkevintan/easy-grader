@@ -269,6 +269,9 @@ export interface AdminModelProfile {
   model: string;
   baseUrl: string;
   apiKeyConfigured: boolean;
+  ocrModel: string;
+  ocrBaseUrl: string;
+  ocrApiKeyConfigured: boolean;
   params: {
     temperature: number;
     maxTokens: number;

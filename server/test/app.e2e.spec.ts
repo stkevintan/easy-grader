@@ -12,7 +12,7 @@ import { buildOcrPrompt, buildPrompt, extractJson, isBlankOcr, ModelOutputError,
 import { VisionService } from '../src/judge/vision.service';
 import { pickGoldExamples } from '../src/judge/gold.service';
 import { hostMatches, normalizeHostPattern } from '../src/adapters/adapter-config';
-import { parseModelProfiles } from '../src/config';
+import { parseModelProfiles, resolveOcrModelConfig, hasSeparateOcrModel } from '../src/config';
 import { compareVersions } from '../src/flags/flag-definitions';
 import { rolloutBucket } from '../src/flags/flag.service';
 
@@ -75,6 +75,27 @@ describe('Easy Grader server (e2e)', () => {
     expect(loadConfig({ MODEL_OCR_REASONING_EFFORT: 'none' }).model.ocrReasoningEffort).toBe('none');
     // off 表示不传该参数
     expect(loadConfig({ MODEL_OCR_REASONING_EFFORT: 'off' }).model.ocrReasoningEffort).toBe('');
+  });
+
+  it('独立识图模型配置：默认沿用主模型，显式设置则覆盖', () => {
+    const base = loadConfig({ MODEL_NAME: 'deepseek-chat', MODEL_BASE_URL: 'https://api.deepseek.com/v1/', MODEL_API_KEY: 'sk-main' }).model;
+    expect(hasSeparateOcrModel(base)).toBe(false);
+    expect(resolveOcrModelConfig(base)).toMatchObject({ name: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-main' });
+
+    const split = loadConfig({
+      MODEL_NAME: 'deepseek-chat',
+      MODEL_BASE_URL: 'https://api.deepseek.com/v1',
+      MODEL_API_KEY: 'sk-main',
+      MODEL_OCR_MODEL: 'qwen-vl-max',
+      MODEL_OCR_BASE_URL: 'https://dashscope.aliyuncs.com/compatible-mode/v1/',
+      MODEL_OCR_API_KEY: 'sk-ocr',
+    }).model;
+    expect(hasSeparateOcrModel(split)).toBe(true);
+    expect(resolveOcrModelConfig(split)).toMatchObject({
+      name: 'qwen-vl-max',
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      apiKey: 'sk-ocr',
+    });
   });
 
   it('health 不需要登录', async () => {
@@ -198,6 +219,52 @@ describe('Easy Grader server (e2e)', () => {
     });
 
     await http.delete('/api/admin/model/fast').set(auth(adminToken)).expect(200);
+
+    // 独立识图模型：主模型为纯文本（no-vision），开启 scoreWithImage 时被拒，关闭 scoreWithImage 且识图模型可读图时允许保存
+    await http
+      .put('/api/admin/model/split')
+      .set(auth(adminToken))
+      .send({
+        model: 'no-vision',
+        baseUrl: 'https://example.com/v1',
+        apiKey: 'sk-main',
+        ocrModel: 'qwen-vl-max',
+        ocrBaseUrl: 'https://ocr.example.com/v1/',
+        ocrApiKey: 'sk-ocr',
+        scoreWithImage: true,
+      })
+      .expect(400);
+
+    const splitSaved = await http
+      .put('/api/admin/model/split')
+      .set(auth(adminToken))
+      .send({
+        model: 'no-vision',
+        baseUrl: 'https://example.com/v1',
+        apiKey: 'sk-main',
+        ocrModel: 'qwen-vl-max',
+        ocrBaseUrl: 'https://ocr.example.com/v1/',
+        ocrApiKey: 'sk-ocr',
+        scoreWithImage: false,
+      })
+      .expect(200);
+    const split = splitSaved.body.profiles.find((p: { name: string }) => p.name === 'split');
+    expect(split).toMatchObject({
+      model: 'no-vision',
+      ocrModel: 'qwen-vl-max',
+      ocrBaseUrl: 'https://ocr.example.com/v1',
+      ocrApiKeyConfigured: true,
+      vision: { ok: true },
+    });
+    expect(split.ocrApiKey).toBeUndefined();
+    expect(visionProbes.at(-1)).toMatchObject({ name: 'qwen-vl-max' });
+
+    // 非法识图地址被拒；清空 ocrApiKey 后 ocrApiKeyConfigured 变 false
+    await http.put('/api/admin/model/split').set(auth(adminToken)).send({ ocrBaseUrl: 'bad-url' }).expect(400);
+    const clearedOcrKey = await http.put('/api/admin/model/split').set(auth(adminToken)).send({ ocrApiKey: '' }).expect(200);
+    expect(clearedOcrKey.body.profiles.find((p: { name: string }) => p.name === 'split').ocrApiKeyConfigured).toBe(false);
+    await http.delete('/api/admin/model/split').set(auth(adminToken)).expect(200);
+
     // 探测失败的保存不能改掉线上正在用的配置（缓存里不能先被清空）
     await http
       .put('/api/admin/model/default')

@@ -24,6 +24,12 @@ export interface AppConfig {
     reasoningEffort: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
     /** 转录阶段的思考强度；未单独设置时为 undefined，由当前方案的 reasoningEffort 继承 */
     ocrReasoningEffort?: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
+    /** 独立的识图/转录模型名；为空则沿用主模型 name */
+    ocrModel?: string;
+    /** 独立的识图/转录接口地址；为空则沿用主模型 baseUrl */
+    ocrBaseUrl?: string;
+    /** 独立的识图/转录 API Key；为空则沿用主模型 apiKey */
+    ocrApiKey?: string;
     /** 上游 5xx / 429 / 网络错误 / 超时时的重试次数（不含首次请求） */
     maxRetries: number;
     /** 首次重试的等待毫秒数，之后每次翻倍 */
@@ -67,11 +73,33 @@ export interface AppConfig {
 
 export type ModelConfig = AppConfig['model'];
 
+/** 解析识图/转录阶段实际生效的模型配置：ocrModel / ocrBaseUrl / ocrApiKey 为空时沿用主模型 */
+export function resolveOcrModelConfig(m: ModelConfig): ModelConfig {
+  const ocrModel = (m.ocrModel || '').trim();
+  const ocrBaseUrl = (m.ocrBaseUrl || '').trim().replace(/\/+$/, '');
+  const ocrApiKey = (m.ocrApiKey || '').trim();
+  return {
+    ...m,
+    name: ocrModel || m.name,
+    baseUrl: ocrBaseUrl || m.baseUrl,
+    apiKey: ocrApiKey || m.apiKey,
+  };
+}
+
+/** 当前方案的识图模型是否与主模型不同 */
+export function hasSeparateOcrModel(m: ModelConfig): boolean {
+  const ocr = resolveOcrModelConfig(m);
+  return ocr.name !== m.name || ocr.baseUrl !== m.baseUrl || ocr.apiKey !== m.apiKey;
+}
+
 /** 方案里可以覆盖的字段及类型；重试相关保持全局一致 */
 const PROFILE_KEYS: Record<string, 'string' | 'number' | 'boolean'> = {
   baseUrl: 'string',
   apiKey: 'string',
   name: 'string',
+  ocrModel: 'string',
+  ocrBaseUrl: 'string',
+  ocrApiKey: 'string',
   timeoutMs: 'number',
   temperature: 'number',
   maxTokens: 'number',
@@ -111,11 +139,13 @@ export function parseModelProfiles(raw: string | undefined): Record<string, Part
       if ((k === 'maxTokens' || k === 'sampleCount') && !(Number.isInteger(x) && (x as number) >= 1)) throw new Error(`MODEL_PROFILES.${name}.${k} 应为正整数`);
       const normalizeEffort = (v: string) => (v.trim() === '' ? '' : resolveReasoningEffort(v));
       p[k] =
-        k === 'baseUrl' && typeof x === 'string'
-          ? x.replace(/\/+$/, '')
-          : k === 'reasoningEffort' || k === 'ocrReasoningEffort'
-            ? normalizeEffort(String(x))
-            : x;
+        (k === 'baseUrl' || k === 'ocrBaseUrl') && typeof x === 'string'
+          ? x.trim().replace(/\/+$/, '')
+          : (k === 'ocrModel' || k === 'ocrApiKey') && typeof x === 'string'
+            ? x.trim()
+            : k === 'reasoningEffort' || k === 'ocrReasoningEffort'
+              ? normalizeEffort(String(x))
+              : x;
     }
     if (typeof p.sampleCount === 'number') p.sampleCount = Math.min(5, p.sampleCount);
     if (typeof p.maxTokens === 'number') p.maxTokens = Math.max(256, p.maxTokens);
@@ -181,6 +211,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       reasoningEffort: resolveReasoningEffort(env.MODEL_REASONING_EFFORT),
       // 转录只是照着图抄字，思考纯属浪费；默认跟打分一致，需要时用 MODEL_OCR_REASONING_EFFORT 单独调
       ...(env.MODEL_OCR_REASONING_EFFORT ? { ocrReasoningEffort: resolveReasoningEffort(env.MODEL_OCR_REASONING_EFFORT) } : {}),
+      ocrModel: (env.MODEL_OCR_MODEL || '').trim(),
+      ocrBaseUrl: (env.MODEL_OCR_BASE_URL || '').trim().replace(/\/+$/, ''),
+      ocrApiKey: (env.MODEL_OCR_API_KEY || '').trim(),
       maxRetries: Math.min(5, Math.max(0, Math.floor(num(env.MODEL_MAX_RETRIES, 2)))),
       retryDelayMs: Math.max(0, num(env.MODEL_RETRY_DELAY_MS, 800)),
       scoreWithImage: bool(env.SCORE_WITH_IMAGE, true),
