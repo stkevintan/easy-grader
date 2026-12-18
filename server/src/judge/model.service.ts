@@ -111,16 +111,38 @@ export function parseVerdict(
     task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
   const step = task.scoreStep > 0 ? task.scoreStep : 1;
 
-  // 若任务已有老师确认的结构化采分点，建立 id / label 查找表，服务端按 level 硬算分值，剥夺模型“酌情多加分”的权力
-  const rubricLookup = new Map<string, (typeof confirmedRubric extends null ? never : NonNullable<typeof confirmedRubric>['points'][number])>();
+  // 若任务已有老师确认的结构化采分点，按「精确 id → 精确 label → 忽略大小写 id → 忽略大小写 label」分层匹配，
+  // 服务端按 level 硬算分值，剥夺模型“酌情多加分”的权力，同时防止别名覆盖精确 id。
+  type ConfirmedPoint = NonNullable<typeof confirmedRubric>['points'][number];
+  const exactId = new Map<string, ConfirmedPoint>();
+  const exactLabel = new Map<string, ConfirmedPoint>();
+  const lowerId = new Map<string, ConfirmedPoint>();
+  const lowerLabel = new Map<string, ConfirmedPoint>();
   if (confirmedRubric) {
     for (const rp of confirmedRubric.points) {
-      rubricLookup.set(rp.id.trim().toLowerCase(), rp);
-      if (rp.label.trim()) rubricLookup.set(rp.label.trim().toLowerCase(), rp);
+      const id = rp.id.trim();
+      const label = rp.label.trim();
+      if (id) {
+        if (!exactId.has(id)) exactId.set(id, rp);
+        const lid = id.toLowerCase();
+        if (!lowerId.has(lid)) lowerId.set(lid, rp);
+      }
+      if (label) {
+        if (!exactLabel.has(label)) exactLabel.set(label, rp);
+        const ll = label.toLowerCase();
+        if (!lowerLabel.has(ll)) lowerLabel.set(ll, rp);
+      }
     }
   }
+  const matchRubricPoint = (rawKey: string): ConfirmedPoint | undefined => {
+    const k = rawKey.trim();
+    if (!k) return undefined;
+    const lk = k.toLowerCase();
+    return exactId.get(k) ?? exactLabel.get(k) ?? lowerId.get(lk) ?? lowerLabel.get(lk);
+  };
   const scoredRubricIds = new Set<string>();
   const rubricPointScores: Record<string, number> = {};
+  const unmatchedRubrics: string[] = [];
 
   const points: VerdictPoint[] = [];
   if (Array.isArray(j.points)) {
@@ -143,8 +165,11 @@ export function parseVerdict(
 
       let delta: number;
       if (confirmedRubric) {
-        const matched = rubricLookup.get(rubricKey.trim().toLowerCase());
-        if (!matched || scoredRubricIds.has(matched.id) || level === 'none' || !verified) {
+        const matched = matchRubricPoint(rubricKey);
+        if (!matched) {
+          delta = 0;
+          if (level !== 'none' && verified) unmatchedRubrics.push(rubricKey.trim() || '某点');
+        } else if (scoredRubricIds.has(matched.id) || level === 'none' || !verified) {
           delta = 0;
         } else {
           scoredRubricIds.add(matched.id);
@@ -180,7 +205,10 @@ export function parseVerdict(
   }
 
   let score: number;
-  if (points.length && confirmedRubric) {
+  if (confirmedRubric) {
+    if (!points.length) {
+      throw new ModelOutputError('已确认结构化采分点的题目必须逐点输出 points，模型未返回有效逐点判定');
+    }
     score = scoreFromPoints(confirmedRubric, rubricPointScores, task.maxScore, task.scoreStep);
   } else if (points.length) {
     // 总分由逐点得分相加，服务器统一取整和夹取，不让模型自己心算
@@ -197,10 +225,18 @@ export function parseVerdict(
   if (dropped.length) {
     reasons.push(`未采信：${dropped.map((p) => p.rubric || '某点').join('、')} 的引用没有在答卷文字中找到，已不计分`);
   }
+  if (unmatchedRubrics.length) {
+    reasons.push(`未采信：${unmatchedRubrics.join('、')} 不在已确认采分点列表中，已不计分`);
+  }
 
   const conf = num(j.confidence);
   let confidence = Number.isFinite(conf) ? Math.min(Math.max(conf > 1 ? conf / 100 : conf, 0), 1) : 0.5;
-  if (dropped.length) confidence = Math.round(Math.max(0.05, confidence - 0.1 * dropped.length) * 100) / 100;
+  const penaltyCount = dropped.length + unmatchedRubrics.length;
+  if (penaltyCount) confidence = Math.round(Math.max(0.05, confidence - 0.1 * penaltyCount) * 100) / 100;
+  // 若已确认采分点下所有有证据的得分点都未能匹配，压低置信度以阻断自动提交，交由人工复核
+  if (confirmedRubric && unmatchedRubrics.length && Object.keys(rubricPointScores).length === 0) {
+    confidence = Math.min(confidence, 0.3);
+  }
 
   return {
     score,

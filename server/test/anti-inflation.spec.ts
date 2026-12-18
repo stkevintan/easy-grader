@@ -97,6 +97,65 @@ describe('阅卷防放水机制 (PROMPT_VERSION 5)', () => {
     expect(v.points![4]).toMatchObject({ rubric: 'p99', delta: 0 });
     // best 2 of [2, 0, 1] => 3
     expect(v.score).toBe(3);
+    // p99 不在已确认采分点中：记录未采信警告并扣减 confidence
+    expect(v.reasons.join('')).toContain('p99 不在已确认采分点列表中');
+    expect(v.confidence).toBe(0.75);
+  });
+
+  it('parseVerdict 在 confirmedRubric 下处理全未匹配、精确 id 优先与空 points 拒绝', () => {
+    const task = {
+      maxScore: 4,
+      scoreStep: 1,
+      rubricPoints: makeConfirmedRubric({ kind: 'sum' }),
+    };
+    const transcript = '诗句表达了思乡之情，也体现了羁旅孤寂。';
+
+    // 全部得分点因格式不匹配落空时：置信度封顶 0.3 且追加未采信警告，阻断自动提交
+    const allUnmatched = JSON.stringify({
+      points: [
+        { rubric: 'p1（①）', quote: '表达了思乡之情', missing: '无', level: 'full', delta: 2 },
+        { rubric: 'p2（②）', quote: '体现了羁旅孤寂', missing: '无', level: 'full', delta: 2 },
+      ],
+      confidence: 0.95,
+      reasons: [],
+      comment: '答得很好',
+    });
+    const vUnmatched = parseVerdict(allUnmatched, task, 'deepseek-chat', transcript);
+    expect(vUnmatched.score).toBe(0);
+    expect(vUnmatched.confidence).toBeLessThanOrEqual(0.3);
+    expect(vUnmatched.reasons.join('')).toContain('不在已确认采分点列表中');
+
+    // confirmedRubric 生效时不允许用 score-only 或空 points 绕过逐点举证
+    expect(() =>
+      parseVerdict(JSON.stringify({ points: [], score: 4, confidence: 1 }), task, 'deepseek-chat', transcript),
+    ).toThrow('必须逐点输出 points');
+    expect(() =>
+      parseVerdict(JSON.stringify({ score: 4, confidence: 1 }), task, 'deepseek-chat', transcript),
+    ).toThrow('必须逐点输出 points');
+
+    // 精确 id 优先于大小写别名或后项 label 覆盖
+    const collidingTask = {
+      maxScore: 3,
+      scoreStep: 1,
+      rubricPoints: {
+        ...makeConfirmedRubric({ kind: 'sum' }),
+        points: [
+          { id: 'p1', label: 'A', text: '要点一', examples: '', score: 1, allowPartial: false },
+          { id: 'P1', label: 'p1', text: '要点二', examples: '', score: 2, allowPartial: false },
+        ],
+      },
+    };
+    const vExact = parseVerdict(
+      JSON.stringify({
+        points: [{ rubric: 'p1', quote: '表达了思乡之情', missing: '无', level: 'full', delta: 2 }],
+        confidence: 0.9,
+      }),
+      collidingTask,
+      'deepseek-chat',
+      transcript,
+    );
+    expect(vExact.score).toBe(1);
+    expect(vExact.points![0].delta).toBe(1);
   });
 
   it('pickGoldExamples 优先抽取 AI 打高被老师压低的纠偏样本，其次抽取低分长文本陷阱样卷', () => {
