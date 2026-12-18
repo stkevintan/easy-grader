@@ -4,7 +4,7 @@
  */
 import type { PicConfig, ViewportRect } from '../shared/adapter-config';
 import { bg, type TaskImageOptions } from '../shared/protocol';
-import { cropRectToPixels, enhanceHandwritingPixels, normalizeCropRect } from './image-ops';
+import { cropRectToPixels, normalizeCropRect } from './image-ops';
 import { isVisible, PANEL_HOST_ID, queryAll } from './dom';
 
 export class CaptureError extends Error {}
@@ -124,15 +124,14 @@ async function readOne(el: HTMLElement, type: PicConfig['type']): Promise<string
   }
 }
 
-/** 拼接（支持纵向/横向）、先裁剪再限宽缩放、可选手写字迹去灰增强、转 JPEG */
+/** 拼接（支持纵向/横向）、先裁剪再限宽缩放、转 JPEG */
 async function compose(dataUrls: string[], opts?: TaskImageOptions): Promise<string> {
   const imgs = await Promise.all(dataUrls.map(loadImage));
   const crop = normalizeCropRect(opts?.crop);
   const stitch = opts?.stitch === 'horizontal' ? 'horizontal' : 'vertical';
-  const enhance = Boolean(opts?.enhance);
 
-  // 单张原图且为服务端直接支持的格式（PNG/JPEG/WebP）、无需裁剪/增强、尺寸和体积都在上限内时原样上传
-  if (dataUrls.length === 1 && !crop && !enhance && /^data:image\/(?:png|jpeg|webp);base64,/i.test(dataUrls[0])) {
+  // 单张原图且为服务端直接支持的格式（PNG/JPEG/WebP）、无需裁剪、尺寸和体积都在上限内时原样上传
+  if (dataUrls.length === 1 && !crop && /^data:image\/(?:png|jpeg|webp);base64,/i.test(dataUrls[0])) {
     const img = imgs[0];
     if (
       img.naturalWidth <= MAX_WIDTH &&
@@ -202,14 +201,6 @@ async function compose(dataUrls: string[], opts?: TaskImageOptions): Promise<str
     outCanvas = c;
   }
 
-  // 第三步：可选手写字迹去灰与对比度增强
-  if (enhance) {
-    const outCtx = outCanvas.getContext('2d')!;
-    const imgData = outCtx.getImageData(0, 0, outCanvas.width, outCanvas.height);
-    enhanceHandwritingPixels(imgData.data);
-    outCtx.putImageData(imgData, 0, 0);
-  }
-
   return outCanvas.toDataURL('image/jpeg', 0.95);
 }
 
@@ -270,17 +261,17 @@ export async function captureAnswer(cfg: PicConfig, opts?: TaskImageOptions): Pr
   return compose(parts, opts);
 }
 
-/** 抓取答卷原始未裁剪拼接图（用于预览与拖拽框选切题），支持切换纵/横拼接和字迹增强实时预览 */
+/** 抓取答卷原始未裁剪拼接图（用于预览与拖拽框选切题），支持切换纵/横拼接实时预览 */
 export async function captureAnswerPreview(
   cfg: PicConfig,
-  opts?: Pick<TaskImageOptions, 'stitch' | 'enhance'>,
+  opts?: Pick<TaskImageOptions, 'stitch'>,
 ): Promise<{ dataUrl: string; count: number }> {
   if (cfg.type === 'region' && cfg.rect) {
-    const dataUrl = await compose([await fromViewportRect(cfg.rect)], { stitch: opts?.stitch, enhance: opts?.enhance });
+    const dataUrl = await compose([await fromViewportRect(cfg.rect)], { stitch: opts?.stitch });
     return { dataUrl, count: 1 };
   }
   const parts: string[] = [];
   for (const el of await waitForPics(cfg, 3000)) parts.push(await readOne(el, cfg.type));
-  const dataUrl = await compose(parts, { stitch: opts?.stitch, enhance: opts?.enhance });
+  const dataUrl = await compose(parts, { stitch: opts?.stitch });
   return { dataUrl, count: parts.length };
 }

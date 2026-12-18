@@ -15,9 +15,9 @@ const makeConfirmedRubric = (rule: Rubric['rule'] = { kind: 'sum' }): Rubric => 
   confirmedAt: '2026-12-18T00:00:00.000Z',
 });
 
-describe('融合识图评分与防放水机制 (PROMPT_VERSION 6)', () => {
+describe('融合识图评分与防放水机制 (PROMPT_VERSION 7)', () => {
   it('buildPrompt 使用融合单次调用：ocr_text 排在 points 前、禁止纠正错别字，并仅在 confirmedAt 存在时注入结构化采分点', () => {
-    expect(PROMPT_VERSION).toBe(6);
+    expect(PROMPT_VERSION).toBe(7);
     const baseTask = {
       subject: '语文',
       maxScore: 4,

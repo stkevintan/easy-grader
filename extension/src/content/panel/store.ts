@@ -78,7 +78,7 @@ export const batchCount      = signal(0);
 export const ocrKeywords     = signal('');
 /** 隐藏面板并提速：收起为右下角状态浮标，暂停/完成/异常时自动展开 */
 export const compactMode     = signal(false);
-/** 当前任务的答卷图像处理选项（裁剪框、纵/横拼接、字迹增强、一页多题给分框索引） */
+/** 当前任务的答卷图像处理选项（裁剪框、纵/横拼接、一页多题给分框索引） */
 export const taskImageOpts   = signal<TaskImageOptions>({});
 /** 当前页面检测到的可见给分框数量（>1 表示一页多题） */
 export const detectedBoxCount = signal(1);

@@ -15,9 +15,10 @@ export type PointLevel = 'full' | 'partial' | 'none';
  * 3：引用忽略「（划掉：…）」标注；明确要点句是得分单位、标准里的典型事例也算依据
  * 4：majorInput 指向参考答案/题干时，额外带上 question.content.command 作为评分细则
  * 5：零基举证 + 先挑刺后定档（quote→missing→level→delta）、严打空泛套话与辛苦分、OCR 禁改错别字、已确认 rubricPoints 代码硬算分
- * 6：融合单阶段（一次多模态调用先输出 ocr_text 再逐点输出 points）+ 老师改分原因/逐点改判回流校准示例
+ * 6：两阶段识图附带题目背景（已由 7 替代）
+ * 7：融合单阶段（一次多模态调用先输出 ocr_text 再逐点输出 points）+ 老师改分原因/逐点改判回流校准示例
  */
-export const PROMPT_VERSION = 6;
+export const PROMPT_VERSION = 7;
 
 /** 模型对评分标准中某一个点的判定；quote 必须能在转录文字里找到原文 */
 export interface VerdictPoint {

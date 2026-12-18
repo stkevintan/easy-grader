@@ -722,7 +722,7 @@ describe('OpenAI 兼容模型接入', () => {
     const trace = JSON.parse(readFileSync(join(traceDir, traceJson!), 'utf8'));
     expect(trace.task).toMatchObject({ questionNo: '17', maxScore: 6 });
     expect(trace.version).toBe(2); // trace 文件结构版本
-    expect(trace.promptVersion).toBe(6); // 提示词/解析规则版本（融合单阶段）
+    expect(trace.promptVersion).toBe(7); // 提示词/解析规则版本（融合单阶段）
     expect(trace.prompt).toContain('满分：6 分');
     expect(trace.prompt).toContain('【评分标准的读法】');
     expect(trace.prompt).toContain('先忠实转写再逐点打分');

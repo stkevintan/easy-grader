@@ -139,7 +139,6 @@ textarea.drag-over { border-color: #2563eb; background: #eff6ff; outline: 2px da
 .img-bar-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .img-bar-title { font-size: 12px; color: #475569; font-weight: 600; }
 .img-bar-actions { display: flex; align-items: center; gap: 8px; }
-.mini-check { display: inline-flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; cursor: pointer; }
 .box-picker { margin: 6px 0; padding: 6px 8px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; }
 .box-picker-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #1e40af; font-weight: 600; }
 .crop-view { display: flex; flex-direction: column; gap: 8px; }
@@ -150,7 +149,6 @@ textarea.drag-over { border-color: #2563eb; background: #eff6ff; outline: 2px da
 .seg-btn { border: 0; background: #fff; color: #334155; padding: 4px 10px; font-size: 12px; cursor: pointer; }
 .seg-btn + .seg-btn { border-left: 1px solid #cbd5e1; }
 .seg-btn.active { background: #2563eb; color: #fff; font-weight: 600; }
-.crop-check { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 0; cursor: pointer; }
 .crop-wrap { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 120px;
   border: 1px solid #cbd5e1; border-radius: 6px; background: #f1f5f9; overflow: hidden; }
 .crop-wrap.loading { cursor: wait; }

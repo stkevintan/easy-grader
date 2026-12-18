@@ -23,7 +23,6 @@ export type StitchDirection = 'vertical' | 'horizontal';
 export interface TaskImageOptions {
   crop?: CropRect;
   stitch?: StitchDirection;
-  enhance?: boolean;
   /** 一页多题时对应的给分框索引（0-based，未设置则默认单框） */
   boxIndex?: number;
 }
@@ -36,7 +35,7 @@ export interface Settings {
   autoIntervalMs: number;
   /** 已记住「直接进入阅卷，不再询问」的任务键列表（platformHost::exam::q_index） */
   autoEnterTasks?: string[];
-  /** 按任务键（platformHost::exam::q_index）持久化的答卷裁剪、拼接方向、字迹增强与给分框索引 */
+  /** 按任务键（platformHost::exam::q_index）持久化的答卷裁剪、拼接方向与给分框索引 */
   taskImageOpts?: Record<string, TaskImageOptions>;
   /** 最近使用过的考试名称（适配向导快捷回填） */
   recentExamTitles?: string[];
