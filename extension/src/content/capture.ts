@@ -98,19 +98,10 @@ async function readOne(el: HTMLElement, type: PicConfig['type']): Promise<string
   if (type === 'canvas') {
     const canvas = el instanceof HTMLCanvasElement ? el : el.querySelector('canvas');
     if (!canvas) throw new CaptureError('答卷区域里没有 canvas');
-    // insert.ts 记录的原始图片地址通常比画到面板上的 canvas 分辨率高，优先用原图
-    const src = canvas.getAttribute('data-eg-src');
-    if (src) {
-      try {
-        return await fromUrl(src);
-      } catch (e) {
-        console.warn('[EasyGrader] 原图下载失败，回退到 canvas', e);
-      }
-    }
     try {
       return canvas.toDataURL('image/png');
     } catch {
-      // 画布被跨域图片污染且原图下载已失败（或无原图地址）：直接退回可见区截图
+      // 画布被跨域图片污染读不到像素时，直接退回可见区截图，不下载可能裁切/权限不一致的原图
       return fromRegion(canvas);
     }
   }
