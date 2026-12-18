@@ -4,6 +4,7 @@ import { ModelProfilesService } from './model-profiles.service';
 import type { GradingTask } from '../entities';
 import { TraceInput, TraceResponse, TraceService } from '../trace/trace.service';
 import type { GoldExample } from './gold.service';
+import { snapScore as snapRubricScore } from './rubric';
 
 export type PointLevel = 'full' | 'partial' | 'none';
 
@@ -56,10 +57,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** 按步长取整并夹到 [0, maxScore] */
 export function snapScore(raw: number, maxScore: number, step: number): number {
   if (!Number.isFinite(raw)) throw new ModelOutputError('模型没有给出有效分数');
-  const s = step > 0 ? step : 1;
-  const snapped = Math.round(raw / s) * s;
-  const clamped = Math.min(Math.max(snapped, 0), maxScore);
-  return Math.round(clamped * 100) / 100;
+  return snapRubricScore(raw, maxScore, step);
 }
 
 /** 从模型回复里抠出 JSON：兼容 ```json 代码块、前后有解释文字的情况 */
@@ -830,10 +828,19 @@ export class ModelService implements OnModuleInit {
       throw new BadGatewayException('AI 未能提取出有效的得分要点，请完善评分标准后重试');
     }
     const rawRule = (j.rule && typeof j.rule === 'object' ? j.rule : {}) as Record<string, unknown>;
-    const rule: { kind: 'sum' } | { kind: 'best'; n: number } =
-      rawRule.kind === 'best' && Number.isInteger(Number(rawRule.n)) && Number(rawRule.n) >= 1 && Number(rawRule.n) <= points.length
-        ? { kind: 'best', n: Number(rawRule.n) }
-        : { kind: 'sum' };
+    const rawKind = rawRule.kind ?? 'sum';
+    let rule: { kind: 'sum' } | { kind: 'best'; n: number };
+    if (rawKind === 'sum') {
+      rule = { kind: 'sum' };
+    } else if (rawKind === 'best') {
+      const n = Number(rawRule.n);
+      if (!Number.isInteger(n) || n < 1 || n > points.length) {
+        throw new BadGatewayException('AI 生成的汇总规则（任答 N 点）与有效要点数不匹配，请重试');
+      }
+      rule = { kind: 'best', n };
+    } else {
+      throw new BadGatewayException('AI 生成了无法识别的汇总规则，请重试');
+    }
     return { points, rule, fromReference };
   }
 

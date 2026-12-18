@@ -27,6 +27,7 @@ describe('Structured rubric pure helpers', () => {
   it('scoreFromPoints handles sum, best-n, clamping and step snapping', () => {
     expect(scoreFromPoints({ points: basePoints, rule: { kind: 'sum' } }, { p1: 2, p2: 1, p3: 2 }, 6, 1)).toBe(5);
     expect(scoreFromPoints({ points: basePoints, rule: { kind: 'sum' } }, { p1: 2, p2: 2, p3: 2 }, 4, 1)).toBe(4);
+    expect(scoreFromPoints({ points: basePoints, rule: { kind: 'sum' } }, { p1: 2, p2: 2, p3: 2 }, 5.555, 1)).toBe(5.555);
     expect(scoreFromPoints({ points: basePoints, rule: { kind: 'best', n: 2 } }, { p1: 1, p2: 2, p3: 2 }, 4, 1)).toBe(4);
     expect(scoreFromPoints({ points: basePoints, rule: { kind: 'best', n: 2 } }, { p1: 0, p2: 1.5, p3: 1 }, 4, 0.5)).toBe(2.5);
   });
@@ -331,8 +332,8 @@ describe('Rubric A-phase & Exam Analytics e2e', () => {
           // 阶段1 OCR
           reply = JSON.stringify({ studentAnswer: 'STUDENT_OCR_SECRET_XYZ', confidence: 'high' });
         } else if (callCount === 2) {
-          // 阶段2 评分
-          reply = JSON.stringify({ score: 6, reason: 'PER_ANSWER_REASON_SECRET_ABC', confidence: 'high' });
+          // 阶段2 评分（使用 parseVerdict 真实读取的 reasons 数组）
+          reply = JSON.stringify({ score: 6, reasons: ['PER_ANSWER_REASON_SECRET_ABC'], confidence: 'high' });
         } else {
           // 考情报告
           reply = JSON.stringify({
@@ -404,6 +405,13 @@ describe('Rubric A-phase & Exam Analytics e2e', () => {
         .set('authorization', `Bearer ${t}`)
         .send({ taskId: task.body.taskId, image: makeTinyPng(7) })
         .expect(200);
+
+      // 确认评语已真实写入数据库并出现在 analytics.topReasons 中，确保下方隐私断言不是空测
+      const analyticsRes = await request(testApp.getHttpServer())
+        .get(`/api/tasks/${task.body.taskId}/analytics`)
+        .set('authorization', `Bearer ${t}`)
+        .expect(200);
+      expect(analyticsRes.body.topReasons.some((r: { reason: string }) => r.reason.includes('PER_ANSWER_REASON_SECRET_ABC'))).toBe(true);
 
       const reportRes = await request(testApp.getHttpServer())
         .post(`/api/tasks/${task.body.taskId}/analytics/report`)

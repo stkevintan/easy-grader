@@ -49,12 +49,11 @@ export function isMultipleOfStep(value: number, step: number): boolean {
   return Math.abs(ratio - Math.round(ratio)) < EPS;
 }
 
-/** 按步长取整并夹到 [0, maxScore]（与模型评分的 snapScore 完全一致） */
+/** 按步长取整并夹到 [0, maxScore]（先消浮点尾差再封顶，确保绝不超过 maxScore） */
 export function snapScore(raw: number, maxScore: number, step: number): number {
   const s = step > 0 ? step : 1;
-  const snapped = Math.round(raw / s) * s;
-  const clamped = Math.max(0, Math.min(maxScore, snapped));
-  return Math.round(clamped * 100) / 100;
+  const snapped = Math.round(Math.round(raw / s) * s * 100) / 100;
+  return Math.max(0, Math.min(maxScore, snapped));
 }
 
 /**
