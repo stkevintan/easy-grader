@@ -244,6 +244,12 @@ export class ModelProfile {
   @Column({ type: 'varchar', nullable: true }) reasoningEffort!: string | null;
   /** 转录阶段的思考强度；null 表示跟 reasoningEffort 一样，'' 表示不传 */
   @Column({ type: 'varchar', nullable: true }) ocrReasoningEffort!: string | null;
+  /** 独立识图模型名；null 表示沿用环境变量，'' 表示显式沿用主模型 */
+  @Column({ type: 'varchar', nullable: true }) ocrModel!: string | null;
+  /** 独立识图接口地址；null 表示沿用环境变量，'' 表示显式沿用主模型 */
+  @Column({ type: 'varchar', nullable: true }) ocrBaseUrl!: string | null;
+  /** 独立识图 API Key；null 表示沿用环境变量或主模型 API Key */
+  @Column({ type: 'varchar', nullable: true }) ocrApiKey!: string | null;
   @Column({ type: 'integer', nullable: true }) sampleCount!: number | null;
   @Column({ type: 'boolean', nullable: true }) scoreWithImage!: boolean | null;
   @Column({ type: 'integer', nullable: true }) timeoutMs!: number | null;

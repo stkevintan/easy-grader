@@ -1,5 +1,5 @@
 import { BadGatewayException, Inject, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
-import { APP_CONFIG, AppConfig, ModelConfig } from '../config';
+import { APP_CONFIG, AppConfig, ModelConfig, resolveOcrModelConfig } from '../config';
 import { ModelProfilesService } from './model-profiles.service';
 import type { GradingTask } from '../entities';
 import { TraceInput, TraceResponse, TraceService } from '../trace/trace.service';
@@ -325,6 +325,7 @@ export class ModelService implements OnModuleInit {
       // 第一阶段：纯转录。提示词里没有题目、参考答案和评分标准，避免模型按得分点补全文字
       let transcript = '';
       if (this.cfg.ocr.twoPass) {
+        const ocrM = resolveOcrModelConfig(m);
         const rawTaskKw = task.question?.content?.keywords;
         const effectiveKw = ocrKeywords?.trim() || (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
         const ocrPrompt = buildOcrPrompt(effectiveKw);
@@ -332,7 +333,7 @@ export class ModelService implements OnModuleInit {
         try {
           const r = await this.withRetry('识别答卷', () => {
             attempts += 1;
-            return this.requestCompletion(m, imageDataUrl, ocrPrompt, m.ocrReasoningEffort);
+            return this.requestCompletion(ocrM, imageDataUrl, ocrPrompt, ocrM.ocrReasoningEffort);
           });
           transcript = r.text.trim().slice(0, 4000);
           ocr = {
@@ -360,7 +361,7 @@ export class ModelService implements OnModuleInit {
             ocrText: transcript || '（空白）',
             reasons: ['图片中没有可辨认的手写答案'],
             comment: '未识别到作答',
-            model: ocr.response?.model || m.name,
+            model: ocr.response?.model || ocrM.name,
           };
           await this.trace.save({
             recordId,
@@ -532,10 +533,12 @@ export class ModelService implements OnModuleInit {
           messages: [
             {
               role: 'user',
-              content: [
-                { type: 'text', text: prompt },
-                ...(imageDataUrl ? [{ type: 'image_url', image_url: { url: imageDataUrl } }] : []),
-              ],
+              content: imageDataUrl
+                ? [
+                    { type: 'text', text: prompt },
+                    { type: 'image_url', image_url: { url: imageDataUrl } },
+                  ]
+                : prompt,
             },
           ],
         }),
@@ -608,7 +611,8 @@ export class ModelService implements OnModuleInit {
   /** 识图输入：把题干/参考答案/评分细则图片识别为纯文本 */
   async ocrDocumentImage(imageDataUrl: string, profile = 'default'): Promise<{ text: string }> {
     const m = this.modelFor(profile);
-    if (!this.isUsable(m)) {
+    const ocrM = resolveOcrModelConfig(m);
+    if (!this.isUsable(ocrM)) {
       if (profile !== 'default' && m !== this.profiles.config('default')) {
         throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
       }
@@ -622,7 +626,7 @@ export class ModelService implements OnModuleInit {
       '3. 直接输出提取后的纯文本，不要添加任何开场白、解释或 Markdown 代码块包裹。',
     ].join('\n');
     const r = await this.withRetry('识图输入', () =>
-      this.requestCompletion(m, imageDataUrl, prompt, m.ocrReasoningEffort),
+      this.requestCompletion(ocrM, imageDataUrl, prompt, ocrM.ocrReasoningEffort),
     );
     return { text: r.text.trim().slice(0, 8000) };
   }

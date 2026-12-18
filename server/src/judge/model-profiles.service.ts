@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { APP_CONFIG, type AppConfig, type ModelConfig } from '../config';
+import { APP_CONFIG, hasSeparateOcrModel, resolveOcrModelConfig, type AppConfig, type ModelConfig } from '../config';
 import { ModelProfile } from '../entities';
 import { VisionService } from './vision.service';
 
@@ -10,6 +10,9 @@ export const PROFILE_FIELDS = [
   'model',
   'baseUrl',
   'apiKey',
+  'ocrModel',
+  'ocrBaseUrl',
+  'ocrApiKey',
   'temperature',
   'maxTokens',
   'reasoningEffort',
@@ -24,6 +27,9 @@ export type ProfilePatch = Partial<{
   model: string;
   baseUrl: string;
   apiKey: string;
+  ocrModel: string;
+  ocrBaseUrl: string;
+  ocrApiKey: string;
   temperature: number;
   maxTokens: number;
   reasoningEffort: string;
@@ -39,6 +45,10 @@ export interface ProfileView {
   model: string;
   baseUrl: string;
   apiKeyConfigured: boolean;
+  /** 独立识图模型配置（为空字符串表示沿用主模型） */
+  ocrModel: string;
+  ocrBaseUrl: string;
+  ocrApiKeyConfigured: boolean;
   params: {
     temperature: number;
     maxTokens: number;
@@ -93,12 +103,21 @@ export class ModelProfilesService implements OnModuleInit {
   /** 某个方案实际生效的模型配置 */
   config(name = 'default'): ModelConfig {
     const out: ModelConfig = { ...this.cfg.model };
-    if (name !== 'default' && Object.hasOwn(this.cfg.modelProfiles, name)) Object.assign(out, this.cfg.modelProfiles[name]);
+    // 全局 MODEL_OCR_* 只作用于 default，不跨方案泄漏给其他命名方案
+    if (name !== 'default') {
+      out.ocrModel = '';
+      out.ocrBaseUrl = '';
+      out.ocrApiKey = '';
+      if (Object.hasOwn(this.cfg.modelProfiles, name)) Object.assign(out, this.cfg.modelProfiles[name]);
+    }
     const row = this.rows.get(name);
     if (row) {
       if (row.model) out.name = row.model;
       if (row.baseUrl) out.baseUrl = row.baseUrl.replace(/\/+$/, '');
       if (row.apiKey != null) out.apiKey = row.apiKey;
+      if (row.ocrModel != null) out.ocrModel = row.ocrModel;
+      if (row.ocrBaseUrl != null) out.ocrBaseUrl = row.ocrBaseUrl.replace(/\/+$/, '');
+      if (row.ocrApiKey != null) out.ocrApiKey = row.ocrApiKey;
       if (row.temperature != null) out.temperature = row.temperature;
       if (row.maxTokens != null) out.maxTokens = row.maxTokens;
       if (row.reasoningEffort != null) out.reasoningEffort = row.reasoningEffort as ModelConfig['reasoningEffort'];
@@ -108,6 +127,9 @@ export class ModelProfilesService implements OnModuleInit {
       if (row.timeoutMs != null) out.timeoutMs = row.timeoutMs;
     }
     out.baseUrl = (out.baseUrl || '').replace(/\/+$/, '');
+    out.ocrModel = (out.ocrModel || '').trim();
+    out.ocrBaseUrl = (out.ocrBaseUrl || '').trim().replace(/\/+$/, '');
+    out.ocrApiKey = (out.ocrApiKey || '').trim();
     // 转录强度：显式设置优先，否则继承这个方案实际的打分强度（不是全局的）
     const explicitOcr =
       (row?.ocrReasoningEffort as ModelConfig['ocrReasoningEffort'] | null) ??
@@ -128,6 +150,9 @@ export class ModelProfilesService implements OnModuleInit {
       model: m.name,
       baseUrl: m.baseUrl,
       apiKeyConfigured: Boolean(m.apiKey),
+      ocrModel: m.ocrModel || '',
+      ocrBaseUrl: m.ocrBaseUrl || '',
+      ocrApiKeyConfigured: Boolean(m.ocrApiKey),
       params: {
         temperature: m.temperature,
         maxTokens: m.maxTokens,
@@ -168,6 +193,14 @@ export class ModelProfilesService implements OnModuleInit {
       const inherited = (name !== 'default' ? this.cfg.modelProfiles[name]?.apiKey : '') || this.cfg.model.apiKey;
       next.apiKey = patch.apiKey === '' ? inherited : patch.apiKey.trim();
     }
+    const envOcrModel = (name === 'default' ? this.cfg.model.ocrModel : this.cfg.modelProfiles[name]?.ocrModel) ?? '';
+    const envOcrBaseUrl = ((name === 'default' ? this.cfg.model.ocrBaseUrl : this.cfg.modelProfiles[name]?.ocrBaseUrl) ?? '').trim().replace(/\/+$/, '');
+    const envOcrApiKey = ((name === 'default' ? this.cfg.model.ocrApiKey : this.cfg.modelProfiles[name]?.ocrApiKey) ?? '').trim();
+    if (patch.ocrModel !== undefined) next.ocrModel = patch.ocrModel.trim();
+    if (patch.ocrBaseUrl !== undefined) next.ocrBaseUrl = patch.ocrBaseUrl.trim().replace(/\/+$/, '');
+    if (patch.ocrApiKey !== undefined) {
+      next.ocrApiKey = patch.ocrApiKey.trim();
+    }
     if (patch.temperature !== undefined) next.temperature = patch.temperature;
     if (patch.maxTokens !== undefined) next.maxTokens = patch.maxTokens;
     if (patch.reasoningEffort !== undefined) next.reasoningEffort = patch.reasoningEffort as ModelConfig['reasoningEffort'];
@@ -185,29 +218,63 @@ export class ModelProfilesService implements OnModuleInit {
       next.ocrReasoningEffort = explicitOcr ?? next.reasoningEffort;
     }
 
-    if (patch.baseUrl !== undefined && next.baseUrl !== '') {
+    const validateHttpUrl = (raw: string, label: string) => {
       let url: URL;
       try {
-        url = new URL(next.baseUrl);
+        url = new URL(raw);
       } catch {
-        throw new BadRequestException('接口地址不是合法的 URL，例如 https://api.deepseek.com');
+        throw new BadRequestException(`${label}不是合法的 URL，例如 https://api.deepseek.com`);
       }
-      if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new BadRequestException('接口地址必须是 http(s)');
-    }
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new BadRequestException(`${label}必须是 http(s)`);
+    };
+    if (patch.baseUrl !== undefined && next.baseUrl !== '') validateHttpUrl(next.baseUrl, '接口地址');
+    if (patch.ocrBaseUrl !== undefined && next.ocrBaseUrl) validateHttpUrl(next.ocrBaseUrl, '识图接口地址');
     if (!next.name || !next.baseUrl || !next.apiKey) throw new BadRequestException('模型名、接口地址、API Key 都必须有值（可以沿用环境变量）');
 
-    const changed = patch.model !== undefined || patch.baseUrl !== undefined || patch.apiKey !== undefined || !row.visionOk;
-    if (changed) {
-      const probe = await this.vision.probe(next);
-      row.visionOk = probe.ok;
-      row.visionError = probe.error;
+    const ocrNext = resolveOcrModelConfig(next);
+    const separateOcr = hasSeparateOcrModel(next);
+    const mainVisionNeeded = (next.scoreWithImage || !this.cfg.ocr.twoPass) && separateOcr;
+    const ocrChanged =
+      patch.ocrModel !== undefined ||
+      patch.ocrBaseUrl !== undefined ||
+      patch.ocrApiKey !== undefined ||
+      (!next.ocrModel && patch.model !== undefined) ||
+      (!next.ocrBaseUrl && patch.baseUrl !== undefined) ||
+      (!next.ocrApiKey && patch.apiKey !== undefined) ||
+      !row.visionOk;
+    const mainChanged =
+      patch.model !== undefined ||
+      patch.baseUrl !== undefined ||
+      patch.apiKey !== undefined ||
+      patch.scoreWithImage !== undefined ||
+      !row.visionOk;
+
+    if (ocrChanged || (mainVisionNeeded && mainChanged)) {
+      const ocrProbe = await this.vision.probe(ocrNext);
+      row.visionOk = ocrProbe.ok;
+      row.visionError = ocrProbe.error;
       row.visionCheckedAt = new Date();
-      if (!probe.ok) throw new BadRequestException(`这个模型不能读图，没有保存：${probe.error}`);
+      if (!ocrProbe.ok) {
+        const prefix = separateOcr ? '识图模型不能读图，没有保存' : '这个模型不能读图，没有保存';
+        throw new BadRequestException(`${prefix}：${ocrProbe.error}`);
+      }
+      if (mainVisionNeeded) {
+        const mainProbe = await this.vision.probe({ ...next, ocrReasoningEffort: next.reasoningEffort });
+        row.visionOk = mainProbe.ok;
+        row.visionError = mainProbe.error;
+        row.visionCheckedAt = new Date();
+        if (!mainProbe.ok) {
+          throw new BadRequestException(`打分模型开启了「打分阶段发图」但不能读图，请取消勾选该选项或更换视觉模型：${mainProbe.error}`);
+        }
+      }
     }
 
     if (patch.model !== undefined) row.model = next.name;
     if (patch.baseUrl !== undefined) row.baseUrl = next.baseUrl;
     if (patch.apiKey !== undefined) row.apiKey = patch.apiKey === '' ? null : next.apiKey;
+    if (patch.ocrModel !== undefined) row.ocrModel = next.ocrModel === '' && !envOcrModel.trim() ? null : (next.ocrModel ?? '');
+    if (patch.ocrBaseUrl !== undefined) row.ocrBaseUrl = next.ocrBaseUrl === '' && !envOcrBaseUrl ? null : (next.ocrBaseUrl ?? '');
+    if (patch.ocrApiKey !== undefined) row.ocrApiKey = next.ocrApiKey === '' && !envOcrApiKey ? null : (next.ocrApiKey ?? '');
     if (patch.temperature !== undefined) row.temperature = patch.temperature;
     if (patch.maxTokens !== undefined) row.maxTokens = patch.maxTokens;
     if (patch.reasoningEffort !== undefined) row.reasoningEffort = patch.reasoningEffort;
@@ -224,7 +291,18 @@ export class ModelProfilesService implements OnModuleInit {
   /** 重新探测一个方案，把结果写回去 */
   async test(name: string): Promise<ProfileView> {
     if (!this.has(name)) throw new NotFoundException('模型方案不存在');
-    const probe = await this.vision.probe(this.config(name));
+    const cfg = this.config(name);
+    const ocrCfg = resolveOcrModelConfig(cfg);
+    const separateOcr = hasSeparateOcrModel(cfg);
+    let probe = await this.vision.probe(ocrCfg);
+    if (!probe.ok && separateOcr) {
+      probe = { ...probe, error: `识图模型探测失败：${probe.error}` };
+    } else if (probe.ok && (cfg.scoreWithImage || !this.cfg.ocr.twoPass) && separateOcr) {
+      const mainProbe = await this.vision.probe({ ...cfg, ocrReasoningEffort: cfg.reasoningEffort });
+      if (!mainProbe.ok) {
+        probe = { ...mainProbe, error: `打分模型开启了「打分阶段发图」但读图失败：${mainProbe.error}` };
+      }
+    }
     // 探测期间别人可能改了这个方案：只把视觉结果写到当前这一行，别整行覆盖。
     // 只在环境变量里定义的方案（含 default）还没有行，测试后把结果落库，下次打开页面能看到；
     // 只存在于数据库的方案如果在探测期间被删了，不能凭空重建（会丢掉它的全部覆盖配置）

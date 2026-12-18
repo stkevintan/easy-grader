@@ -54,6 +54,30 @@ function fieldsFor(p: AdminModelProfile | null): DialogField[] {
       options: EFFORT_OPTIONS,
       hint: '转录只是照着图抄字，none 最快，也不会把输出额度耗在推理上',
     },
+    {
+      name: 'ocrModel',
+      label: '识图模型名（可选）',
+      value: p?.ocrModel ?? '',
+      maxLength: 100,
+      placeholder: '留空沿用主模型，例如 qwen-vl-max',
+      hint: '单独指定第一阶段答卷识图和题目识图使用的模型；留空则沿用上面的主模型',
+    },
+    {
+      name: 'ocrBaseUrl',
+      label: '识图接口地址（可选）',
+      value: p?.ocrBaseUrl ?? '',
+      maxLength: 300,
+      placeholder: '留空沿用主模型接口地址',
+    },
+    {
+      name: 'ocrApiKey',
+      label: '识图 API Key（可选）',
+      type: 'password',
+      value: '',
+      maxLength: 400,
+      placeholder: p?.ocrApiKeyConfigured ? '已单独配置，留空保持原值' : '留空沿用主模型 API Key',
+      hint: '只写不读；留空表示不改，填 - 可清空并沿用主模型 API Key',
+    },
     { name: 'temperature', label: '温度（0–2）', type: 'number', value: p?.params.temperature ?? 0.1, min: 0, max: 2, step: 0.1 },
     { name: 'timeoutMs', label: '超时（毫秒，最多 120000）', type: 'number', value: p?.params.timeoutMs ?? 60000, min: 1000, max: 120000 },
     { name: 'scoreWithImage', label: '打分阶段把答卷图片一起发给模型', type: 'checkbox', value: p?.params.scoreWithImage ?? true },
@@ -90,6 +114,8 @@ export function AdminModelPage() {
       maxTokens: Number(values.maxTokens),
       reasoningEffort: String(values.reasoningEffort),
       ocrReasoningEffort: String(values.ocrReasoningEffort),
+      ocrModel: String(values.ocrModel ?? '').trim(),
+      ocrBaseUrl: String(values.ocrBaseUrl ?? '').trim(),
       temperature: Number(values.temperature),
       timeoutMs: Number(values.timeoutMs),
       scoreWithImage: Boolean(values.scoreWithImage),
@@ -97,6 +123,9 @@ export function AdminModelPage() {
     const key = String(values.apiKey ?? '').trim();
     if (key === '-') body.apiKey = '';
     else if (key) body.apiKey = key;
+    const ocrKey = String(values.ocrApiKey ?? '').trim();
+    if (ocrKey === '-') body.ocrApiKey = '';
+    else if (ocrKey) body.ocrApiKey = ocrKey;
     setError(null);
     setNotice('');
     try {
@@ -146,7 +175,17 @@ export function AdminModelPage() {
         </div>
       ),
     },
-    { title: '模型', render: (p) => <span className="font-mono text-xs">{p.model || '(未设置)'}</span> },
+    {
+      title: '模型',
+      render: (p) => (
+        <div className="flex flex-col">
+          <span className="font-mono text-xs">{p.model || '(未设置)'}</span>
+          {(p.ocrModel || p.ocrBaseUrl || p.ocrApiKeyConfigured) && (
+            <span className="font-mono text-[11px] text-slate-500">识图：{p.ocrModel || p.model || '(沿用主模型)'}</span>
+          )}
+        </div>
+      ),
+    },
     {
       title: '视觉',
       render: (p) =>
@@ -195,7 +234,7 @@ export function AdminModelPage() {
     <div className="flex flex-col gap-3">
       <h1 className="text-lg font-semibold">模型</h1>
       <p className="text-sm text-slate-500">
-        可以配多个方案：<code>default</code> 是默认模型，其他方案名填进功能开关 <code>model_profile</code> 就能分给部分用户。每个方案保存前都会真的发一张测试图，读不了图的模型不允许保存。密钥只写不读。
+        可以配多个方案：<code>default</code> 是默认模型，其他方案名填进功能开关 <code>model_profile</code> 就能分给部分用户。每个方案也可单独指定识图模型（留空沿用主模型）；若指定了识图模型并关闭「打分阶段发图」，主模型可用纯文本模型，保存前仅校验识图模型读图能力。密钥只写不读。
       </p>
       {d && !d.profiles.find((p) => p.name === 'default')?.ready && (
         <p className="text-sm text-amber-600">
