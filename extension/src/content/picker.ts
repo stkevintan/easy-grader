@@ -190,7 +190,7 @@ export function pickViewportRect(hint = '在网页上按住左键拖拽，框选
     };
 
     const onUp = (e: MouseEvent) => {
-      if (!dragging) return;
+      if (!dragging || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
       dragging = false;

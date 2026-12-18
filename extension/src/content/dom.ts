@@ -170,7 +170,7 @@ export function groupSelector(sample: Element): string {
   // 某些阅卷平台会给多块答卷容器重复使用同一个 id（如多个 <div id="canvas"><canvas/></div>）：
   // 优先返回 `#<id> <self>` 或 `#<id>`，即使当前页面只有 1 块，翻到 2 块题时也能全部命中。
   if (sample.id && !unstable(sample.id)) {
-    const idSel = `#${cssEscape(sample.id)}`;
+    const idSel = `${tag}#${cssEscape(sample.id)}`;
     try {
       if (document.querySelectorAll(idSel).length >= 2) return idSel;
     } catch { /* ignore */ }

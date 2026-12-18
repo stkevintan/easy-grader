@@ -90,10 +90,12 @@ export function validateAdapterConfig(v: unknown): string | null {
       !Number.isFinite(r.h) ||
       r.x < 0 ||
       r.y < 0 ||
+      r.x >= 1 ||
+      r.y >= 1 ||
       r.w <= 0 ||
       r.h <= 0 ||
-      r.x + r.w > 1.001 ||
-      r.y + r.h > 1.001
+      r.x + r.w > 1 + 1e-6 ||
+      r.y + r.h > 1 + 1e-6
     ) {
       return 'pics.rect 不合法';
     }

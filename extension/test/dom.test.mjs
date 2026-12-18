@@ -419,17 +419,31 @@ test('groupSelector：唯一外层 id（如 #app）不会越界吞掉无关同 c
   assert.equal(doc.querySelectorAll(sel).length, 2);
 });
 
-test('fingerprintParts (region + rect)：持久空白批注画布不阻塞换卷检测，且支持背景图换卷', () => {
+test('fingerprintParts (region + rect)：持久空白批注画布不阻塞换卷，加载中的 img 与未全换多块不提前误判，且支持背景图换卷', () => {
   const { doc, t } = page(`
     <img id="ans" src="http://localhost/paper1.png" />
-    <img id="overlay" src="http://localhost/overlay.png" />
+    <canvas id="overlay" width="400" height="400"></canvas>
   `);
   const ans = doc.getElementById('ans');
   const overlay = doc.getElementById('overlay');
   fakeImg(ans);
-  // overlay 模拟未加载/持久空白的过渡图层（naturalWidth=0 → #loading）
-  Object.defineProperty(overlay, 'complete', { value: false, configurable: true });
-  Object.defineProperty(overlay, 'naturalWidth', { value: 0, configurable: true });
+  // 模拟透明空白批注画布（overlay 绘制结果为全 0 → blank#loading；ans 绘制出非均匀笔迹像素）
+  const origCreate = doc.createElement.bind(doc);
+  doc.createElement = (tag, opts) => {
+    const el = origCreate(tag, opts);
+    if (String(tag).toLowerCase() === 'canvas') {
+      let lastSrc = null;
+      el.getContext = () => ({
+        drawImage(src) { lastSrc = src; },
+        getImageData: (_x, _y, w, h) => {
+          const data = new Uint8ClampedArray(w * h * 4);
+          if (lastSrc === ans) data[0] = 255;
+          return { data };
+        },
+      });
+    }
+    return el;
+  };
   for (const el of [ans, overlay]) {
     el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 500, width: 400, height: 400 });
   }
@@ -437,10 +451,26 @@ test('fingerprintParts (region + rect)：持久空白批注画布不阻塞换卷
     pics: { selectors: ['body'], type: 'region', multiple: false, rect: { x: 0.05, y: 0.05, w: 0.8, h: 0.8 } },
   });
   const before = t.adapter.fingerprintParts(cfg);
-  assert.deepEqual([...before], ['http://localhost/paper1.png']);
+  assert.equal(before.length, 1);
+  assert.match(before[0], /^http:\/\/localhost\/paper1\.png#/);
+  assert.equal(t.adapter.isTransientFingerprint(before[0]), false);
   ans.setAttribute('src', 'http://localhost/paper2.png');
   const now = t.adapter.fingerprintParts(cfg);
   assert.equal(t.adapter.changeState(before, now), 'full');
+
+  // 正在加载的第二张 img（complete: false）不能被过滤掉，changeState 必须保持 none
+  const loadingImg = doc.createElement('img');
+  loadingImg.setAttribute('src', 'http://localhost/paper2-part2.png');
+  Object.defineProperty(loadingImg, 'complete', { value: false, configurable: true });
+  Object.defineProperty(loadingImg, 'naturalWidth', { value: 0, configurable: true });
+  loadingImg.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 500, width: 400, height: 400 });
+  doc.body.appendChild(loadingImg);
+  const midLoad = t.adapter.fingerprintParts(cfg);
+  assert.equal(t.adapter.changeState(before, midLoad), 'none');
+
+  // 多块页中若只剩旧块（另一块刚被清空），changeState 必须返回 none，而不是误判 full
+  assert.equal(t.adapter.changeState(['a1', 'a2'], ['a2']), 'none');
+  assert.equal(t.adapter.changeState(['a1', 'a2'], ['b1']), 'full');
 
   // 仅有 CSS 背景图时也能感知选区内背景图变化
   const bgPage = page(`<div id="sheet" style="background-image:url('http://localhost/bg1.png')"></div>`);
@@ -461,6 +491,7 @@ test('validateAdapterConfig：校验网页画框区域 pics.rect 的合法与非
 
   for (const badRect of [
     { x: -0.1, y: 0, w: 0.5, h: 0.5 },
+    { x: 1, y: 0, w: 0.0005, h: 0.5 },
     { x: 0.5, y: 0.5, w: 0.6, h: 0.5 },
     { x: 0.1, y: 0.1, w: 0, h: 0.5 },
     { x: 0.1, y: 0.1, w: 0.5, h: NaN },

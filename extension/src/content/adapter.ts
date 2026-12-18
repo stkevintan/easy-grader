@@ -143,32 +143,34 @@ export function fingerprintParts(cfg: AdapterConfig): string[] {
     };
     const inside = queryAll(['canvas, img']).filter(isVisible).filter(intersects);
     if (inside.length > 0) {
-      const parts = inside.map((el) => {
+      const items = inside.map((el) => {
         const r = el.getBoundingClientRect();
         if (el instanceof HTMLImageElement) {
           const src = el.currentSrc || el.src;
-          if (!el.complete || !el.naturalWidth) return `${src}#loading`;
+          if (!el.complete || !el.naturalWidth) return { fp: `${src}#loading`, blankCanvas: false };
           try {
             const crop = intersectCrop(r, vx1, vy1, vx2, vy2, el.naturalWidth, el.naturalHeight);
-            return `${src}#${pixelHash(el, el.naturalWidth, el.naturalHeight, crop)}`;
+            return { fp: `${src}#${pixelHash(el, el.naturalWidth, el.naturalHeight, crop)}`, blankCanvas: false };
           } catch {
-            return src;
+            return { fp: src, blankCanvas: false };
           }
         }
         const canvas = el as HTMLCanvasElement;
         const tainted = canvas.getAttribute('data-eg-src');
-        if (!canvas.width || !canvas.height) return tainted ?? '';
+        if (!canvas.width || !canvas.height) return { fp: tainted ?? '', blankCanvas: false };
         try {
           const crop = intersectCrop(r, vx1, vy1, vx2, vy2, canvas.width, canvas.height);
-          return `${canvas.width}x${canvas.height}:${pixelHash(canvas, canvas.width, canvas.height, crop)}`;
+          const hash = pixelHash(canvas, canvas.width, canvas.height, crop);
+          return { fp: `${canvas.width}x${canvas.height}:${hash}`, blankCanvas: hash === 'blank#loading' };
         } catch {
-          return tainted ?? `${canvas.width}x${canvas.height}`;
+          return { fp: tainted ?? `${canvas.width}x${canvas.height}`, blankCanvas: false };
         }
       });
-      // 若框内既有已画出的答卷图层，又有持久透明的批注画布（blank#loading），
-      // 忽略后者以免永久阻塞换卷检测；全部都空白/加载中时保留过渡态继续等待。
-      const settled = parts.filter((fp) => !isTransientFingerprint(fp));
-      return settled.length > 0 ? settled : parts;
+      // 仅在存在非空白媒体图层时忽略持久空白的批注 canvas（不忽略正在加载的 img），
+      // 全部空白/加载中时保留过渡态继续等待。
+      const hasSettled = items.some((x) => !isTransientFingerprint(x.fp));
+      const kept = hasSettled ? items.filter((x) => !x.blankCanvas) : items;
+      return kept.map((x) => x.fp);
     }
     const bgUrls = Array.from(document.querySelectorAll<HTMLElement>('*'))
       .filter((el) => el !== document.body && el !== document.documentElement && isVisible(el) && intersects(el))
@@ -410,7 +412,10 @@ export type ChangeState = 'none' | 'partial' | 'full';
  */
 export function changeState(before: string[], now: string[]): ChangeState {
   if (!now.length || now.some(isTransientFingerprint)) return 'none';
-  if (now.length !== before.length) return now.join('|') !== before.join('|') ? 'full' : 'none';
+  if (now.length !== before.length) {
+    if (now.every((fp) => before.includes(fp))) return 'none';
+    return now.join('|') !== before.join('|') ? 'full' : 'none';
+  }
   const changed = now.filter((fp, i) => fp !== before[i]).length;
   if (changed === 0) return 'none';
   return changed === now.length ? 'full' : 'partial';

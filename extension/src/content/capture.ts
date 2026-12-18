@@ -133,8 +133,8 @@ async function compose(dataUrls: string[], opts?: TaskImageOptions): Promise<str
   const stitch = opts?.stitch === 'horizontal' ? 'horizontal' : 'vertical';
   const enhance = Boolean(opts?.enhance);
 
-  // 单张原图且无需裁剪/增强、尺寸和体积都在上限内时直接使用原图，避免二次 JPEG 压缩损伤笔画
-  if (dataUrls.length === 1 && !crop && !enhance) {
+  // 单张原图且为服务端直接支持的格式（PNG/JPEG/WebP）、无需裁剪/增强、尺寸和体积都在上限内时原样上传
+  if (dataUrls.length === 1 && !crop && !enhance && /^data:image\/(?:png|jpeg|webp);base64,/i.test(dataUrls[0])) {
     const img = imgs[0];
     if (
       img.naturalWidth <= MAX_WIDTH &&
