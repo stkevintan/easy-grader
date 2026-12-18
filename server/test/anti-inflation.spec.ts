@@ -62,6 +62,26 @@ describe('融合识图评分与防放水机制 (PROMPT_VERSION 6)', () => {
     expect(confirmedPrompt).toContain('取得分最高的 2 个要点计分');
   });
 
+  it('融合模式下 requireOcr=true 时，模型缺失或返回非字符串 ocr_text 必须报错，防止绕过原文引用校验', () => {
+    const task = { maxScore: 4, scoreStep: 1 };
+    const noOcr = JSON.stringify({
+      points: [{ rubric: '要点1', quote: '任意编造原文', missing: '无', level: 'full', delta: 4 }],
+      confidence: 0.95,
+      reasons: ['答对'],
+      comment: '好',
+    });
+    expect(() => parseVerdict(noOcr, task, 'qwen4-max', '', true)).toThrow('ocr_text');
+
+    const badOcrType = JSON.stringify({
+      ocr_text: 12345,
+      points: [{ rubric: '要点1', quote: '任意编造原文', missing: '无', level: 'full', delta: 4 }],
+      confidence: 0.95,
+      reasons: ['答对'],
+      comment: '好',
+    });
+    expect(() => parseVerdict(badOcrType, task, 'qwen4-max', '', true)).toThrow('ocr_text');
+  });
+
   it('parseVerdict 在已确认 rubricPoints 下按 level 硬算分，防超额加分、重复计分与非法部分分', () => {
     const task = {
       maxScore: 4,

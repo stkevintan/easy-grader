@@ -19,8 +19,8 @@ const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(1);
 
 function snapToStep(raw: number, maxScore: number, step: number): number {
   const s = step > 0 ? step : 1;
-  const clamped = Math.min(Math.max(raw, 0), maxScore);
-  return Math.round(Math.round(clamped / s) * s * 100) / 100;
+  const snapped = Math.round(Math.round(raw / s) * s * 100) / 100;
+  return Math.max(0, Math.min(maxScore, snapped));
 }
 
 function matchRubric(rubricPoints: RubricPoint[] | undefined, key: string): RubricPoint | undefined {
@@ -35,17 +35,9 @@ function matchRubric(rubricPoints: RubricPoint[] | undefined, key: string): Rubr
   );
 }
 
-function pointFullScore(p: VerdictPoint, rp: RubricPoint | undefined, totalPoints: number, maxScore: number, step: number): number {
-  if (rp) return rp.score;
-  if (p.level === 'full' && p.delta > 0) return p.delta;
-  if (p.level === 'partial' && p.delta > 0) return Math.min(maxScore, snapToStep(p.delta * 2, maxScore, step));
-  return Math.max(step, snapToStep(maxScore / Math.max(totalPoints, 1), maxScore, step));
-}
-
-function pointAllowPartial(rp: RubricPoint | undefined, fullScore: number, step: number): boolean {
+function canGivePartial(rp: RubricPoint, step: number): boolean {
   const s = step > 0 ? step : 1;
-  if (fullScore <= s) return false;
-  return rp ? rp.allowPartial : true;
+  return Boolean(rp.allowPartial) && rp.score >= 2 * s - 1e-6;
 }
 
 function deltaForLevel(level: PointLevel, fullScore: number, step: number): number {
@@ -75,20 +67,71 @@ function computeTotalFromPoints(
   return snapToStep(raw, maxScore, task.scoreStep);
 }
 
+interface CanonicalPointRow {
+  rp: RubricPoint;
+  aiLevel: PointLevel;
+  aiDelta: number;
+  quote: string;
+  missing?: string;
+  initialEdited: TeacherPointAdjustment;
+}
+
+function buildCanonicalRows(
+  rubricList: RubricPoint[],
+  aiPoints: VerdictPoint[],
+  savedFinalPoints: TeacherPointAdjustment[] | null | undefined,
+): CanonicalPointRow[] {
+  const aiById = new Map<string, VerdictPoint>();
+  for (const p of aiPoints) {
+    const rp = matchRubric(rubricList, p.rubric);
+    if (!rp) continue;
+    // 服务端已对重复别名清零：同一规范 id 只保留第一条有效判定
+    if (!aiById.has(rp.id)) aiById.set(rp.id, p);
+  }
+  const savedById = new Map<string, TeacherPointAdjustment>();
+  for (const sp of savedFinalPoints ?? []) {
+    const rp = matchRubric(rubricList, sp.rubric);
+    if (!rp) continue;
+    if (!savedById.has(rp.id)) savedById.set(rp.id, sp);
+  }
+  return rubricList.map((rp) => {
+    const ai = aiById.get(rp.id);
+    const aiLevel: PointLevel = ai?.level ?? 'none';
+    const aiDelta = ai ? Math.max(0, Math.min(rp.score, ai.delta)) : 0;
+    const saved = savedById.get(rp.id);
+    const initialEdited: TeacherPointAdjustment = saved
+      ? { rubric: rp.id, level: saved.level, delta: Math.max(0, Math.min(rp.score, saved.delta)) }
+      : { rubric: rp.id, level: aiLevel, delta: aiDelta };
+    return {
+      rp,
+      aiLevel,
+      aiDelta,
+      quote: ai?.quote ?? '',
+      missing: ai?.missing,
+      initialEdited,
+    };
+  });
+}
+
 interface Props {
   task: TaskInfo;
   result: GradingInfo;
 }
 
 export function ResultView({ task, result: r }: Props) {
-  const score = useSignal(String(r.score));
+  const initialScore = r.modifiedScore !== null && r.modifiedScore !== undefined ? r.modifiedScore : r.score;
+  const score = useSignal(String(initialScore));
   const localBusy = useSignal(false);
   const imgExpanded = useSignal(false);
   const aiPoints = r.points ?? [];
-  const editedPoints = useSignal<TeacherPointAdjustment[]>(
-    aiPoints.map((p, idx) => ({ rubric: p.rubric.trim() || `要点${idx + 1}`, level: p.level, delta: p.delta })),
+  const confirmedRubric = task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
+  const canonicalRows = confirmedRubric ? buildCanonicalRows(confirmedRubric.points, aiPoints, r.finalPoints) : [];
+  const editedPoints = useSignal<TeacherPointAdjustment[]>(canonicalRows.map((row) => row.initialEdited));
+  const pointsTouched = useSignal(
+    canonicalRows.some(
+      (row) => row.initialEdited.level !== row.aiLevel || row.initialEdited.delta !== row.aiDelta,
+    ),
   );
-  const pointsTouched = useSignal(false);
   const correctionReason = useSignal<CorrectionReason | null>(r.correctionReason ?? null);
   const correctionNote = useSignal(r.correctionNote ?? '');
   // 全自动循环自己发起的提交也算忙：按钮和 Enter 都不能再提交一次
@@ -101,18 +144,15 @@ export function ResultView({ task, result: r }: Props) {
   const ocrOpen = useSignal(false);
   const ocrLong = !!r.ocr && (r.ocr.length > 120 || r.ocr.split('\n').length > 4);
   const manuallyEdited = Number(score.value) !== r.score || pointsTouched.value;
-  const rubricList = task.rubricPoints?.confirmedAt ? task.rubricPoints.points : undefined;
 
   const setPointLevel = (idx: number, level: PointLevel) => {
     if (autoRunning || busy.value) return;
-    const p = aiPoints[idx];
-    if (!p) return;
-    const rp = matchRubric(rubricList, p.rubric);
-    const full = pointFullScore(p, rp, aiPoints.length, r.maxScore, task.scoreStep);
-    const delta = deltaForLevel(level, full, task.scoreStep);
+    const row = canonicalRows[idx];
+    if (!row) return;
+    const delta = deltaForLevel(level, row.rp.score, task.scoreStep);
     const next = editedPoints.value.map((item, i) => (i === idx ? { ...item, level, delta } : item));
     editedPoints.value = next;
-    pointsTouched.value = next.some((item, i) => item.level !== aiPoints[i]?.level || item.delta !== aiPoints[i]?.delta);
+    pointsTouched.value = next.some((item, i) => item.level !== canonicalRows[i].aiLevel || item.delta !== canonicalRows[i].aiDelta);
     score.value = String(computeTotalFromPoints(next, task, r.maxScore));
   };
 
@@ -120,11 +160,15 @@ export function ResultView({ task, result: r }: Props) {
     const scoreChanged = finalScore !== r.score;
     const hasReason = correctionReason.value !== null;
     const note = correctionNote.value.trim();
-    if (!scoreChanged && !pointsTouched.value && !hasReason && !note) return undefined;
+    const pointsConsistent =
+      pointsTouched.value &&
+      canonicalRows.length > 0 &&
+      finalScore === computeTotalFromPoints(editedPoints.value, task, r.maxScore);
+    if (!scoreChanged && !pointsConsistent && !hasReason && !note) return undefined;
     return {
       ...(hasReason ? { correctionReason: correctionReason.value! } : {}),
       ...(note ? { correctionNote: note } : {}),
-      ...(pointsTouched.value ? { finalPoints: editedPoints.value } : {}),
+      ...(pointsConsistent ? { finalPoints: editedPoints.value } : {}),
     };
   };
 
@@ -214,21 +258,19 @@ export function ResultView({ task, result: r }: Props) {
           )}
         </div>
       )}
-      {aiPoints.length > 0 && (
+      {canonicalRows.length > 0 ? (
         <div class="points-box">
-          {aiPoints.map((p, idx) => {
-            const cur = editedPoints.value[idx] ?? { rubric: p.rubric, level: p.level, delta: p.delta };
-            const rp = matchRubric(rubricList, p.rubric);
-            const full = pointFullScore(p, rp, aiPoints.length, r.maxScore, task.scoreStep);
-            const allowPartial = pointAllowPartial(rp, full, task.scoreStep);
-            const changed = cur.level !== p.level || cur.delta !== p.delta;
-            const title = rp?.label ? `${rp.label}（${p.rubric}）` : (p.rubric || `要点${idx + 1}`);
+          {canonicalRows.map((row, idx) => {
+            const cur = editedPoints.value[idx] ?? row.initialEdited;
+            const allowPartial = canGivePartial(row.rp, task.scoreStep);
+            const changed = cur.level !== row.aiLevel || cur.delta !== row.aiDelta;
+            const title = row.rp.label ? `${row.rp.label}（${row.rp.id}）` : row.rp.id;
             return (
-              <div key={`${p.rubric}-${idx}`} class={`point-item${changed ? ' edited' : ''}`}>
+              <div key={row.rp.id} class={`point-item${changed ? ' edited' : ''}`}>
                 <div class="point-top">
-                  <span class="point-title" title={rp?.text || title}>
+                  <span class="point-title" title={row.rp.text || title}>
                     {title}
-                    <span class="point-delta">{fmt(cur.delta)}/{fmt(full)}分</span>
+                    <span class="point-delta">{fmt(cur.delta)}/{fmt(row.rp.score)}分</span>
                   </span>
                   <div class="lvl-group" role="group" aria-label={`${title}档位`}>
                     <button
@@ -252,6 +294,28 @@ export function ResultView({ task, result: r }: Props) {
                       onClick={() => setPointLevel(idx, 'full')}
                     >满</button>
                   </div>
+                </div>
+                {(row.quote || (row.missing && row.missing !== '无')) && (
+                  <div class="point-meta">
+                    {row.quote && <div class="point-quote">引：「{row.quote}」</div>}
+                    {row.missing && row.missing !== '无' && <div class="point-missing">缺：{row.missing}</div>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : aiPoints.length > 0 && (
+        <div class="points-box">
+          {aiPoints.map((p, idx) => {
+            const title = p.rubric.trim() || `要点${idx + 1}`;
+            return (
+              <div key={`${title}-${idx}`} class="point-item">
+                <div class="point-top">
+                  <span class="point-title" title={title}>
+                    {title}
+                    <span class="point-delta">{fmt(p.delta)}分</span>
+                  </span>
                 </div>
                 {(p.quote || (p.missing && p.missing !== '无')) && (
                   <div class="point-meta">

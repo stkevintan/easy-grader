@@ -99,6 +99,7 @@ export function parseVerdict(
   task: Pick<GradingTask, 'maxScore' | 'scoreStep'> & { rubricPoints?: GradingTask['rubricPoints'] },
   model: string,
   source = '',
+  requireOcr = false,
 ): ModelVerdict {
   const j = extractJson(text);
   const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN);
@@ -106,8 +107,12 @@ export function parseVerdict(
   const reasons = Array.isArray(j.reasons)
     ? j.reasons.filter((r): r is string => typeof r === 'string').map((r) => r.slice(0, 300)).slice(0, 10)
     : [];
-  const hasOcrField = j.ocr_text !== undefined || j.ocrText !== undefined;
-  const ocrText = str(j.ocr_text ?? j.ocrText, 4000);
+  const rawOcr = j.ocr_text ?? j.ocrText;
+  const hasOcrField = typeof rawOcr === 'string';
+  if (requireOcr && !source && !hasOcrField) {
+    throw new ModelOutputError('模型未返回 ocr_text 识别文本');
+  }
+  const ocrText = str(rawOcr, 4000);
   if (!source && hasOcrField && isBlankOcr(ocrText)) {
     const conf = num(j.confidence);
     const confidence = Number.isFinite(conf) ? Math.min(Math.max(conf > 1 ? conf / 100 : conf, 0), 0.3) : 0.2;
@@ -527,7 +532,7 @@ export class ModelService implements OnModuleInit {
   ): Promise<{ verdict: ModelVerdict; response: TraceResponse }> {
     const { text, response } = await this.requestCompletion(m, imageDataUrl, prompt);
     try {
-      return { verdict: parseVerdict(text, task, response.model || m.name, source), response };
+      return { verdict: parseVerdict(text, task, response.model || m.name, source, !source), response };
     } catch (e) {
       if (e instanceof ModelOutputError) throw new ModelOutputError(e.message, response);
       throw e;
