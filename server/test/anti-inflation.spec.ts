@@ -15,7 +15,7 @@ const makeConfirmedRubric = (rule: Rubric['rule'] = { kind: 'sum' }): Rubric => 
   confirmedAt: '2026-12-18T00:00:00.000Z',
 });
 
-describe('阅卷防放水机制 (PROMPT_VERSION 5)', () => {
+describe('阅卷防放水机制 (PROMPT_VERSION 6)', () => {
   it('buildOcrPrompt 明确禁止自动纠正学生错别字', () => {
     const prompt = buildOcrPrompt();
     expect(prompt).toContain('错别字');
@@ -23,7 +23,7 @@ describe('阅卷防放水机制 (PROMPT_VERSION 5)', () => {
   });
 
   it('buildPrompt 使用零基举证、先挑刺后定档顺序，并仅在 confirmedAt 存在时注入结构化采分点', () => {
-    expect(PROMPT_VERSION).toBe(5);
+    expect(PROMPT_VERSION).toBe(6);
     const baseTask = {
       subject: '语文',
       maxScore: 4,
