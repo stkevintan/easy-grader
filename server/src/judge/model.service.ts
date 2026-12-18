@@ -4,7 +4,7 @@ import { ModelProfilesService } from './model-profiles.service';
 import type { GradingTask } from '../entities';
 import { TraceInput, TraceResponse, TraceService } from '../trace/trace.service';
 import type { GoldExample } from './gold.service';
-import { snapScore as snapRubricScore } from './rubric';
+import { canGivePartial, scoreFromPoints, snapScore as snapRubricScore } from './rubric';
 
 export type PointLevel = 'full' | 'partial' | 'none';
 
@@ -14,8 +14,9 @@ export type PointLevel = 'full' | 'partial' | 'none';
  * 2：两阶段 + 逐点判定 + 引用校验
  * 3：引用忽略「（划掉：…）」标注；明确要点句是得分单位、标准里的典型事例也算依据
  * 4：majorInput 指向参考答案/题干时，额外带上 question.content.command 作为评分细则
+ * 5：零基举证 + 先挑刺后定档（quote→missing→level→delta）、严打空泛套话与辛苦分、OCR 禁改错别字、已确认 rubricPoints 代码硬算分
  */
-export const PROMPT_VERSION = 4;
+export const PROMPT_VERSION = 5;
 
 /** 模型对评分标准中某一个点的判定；quote 必须能在转录文字里找到原文 */
 export interface VerdictPoint {
@@ -24,6 +25,8 @@ export interface VerdictPoint {
   /** 该点得分；引用校验失败时会被置 0 */
   delta: number;
   quote: string;
+  /** 先挑刺阶段指出的缺陷与缺失（可选，兼容旧格式） */
+  missing?: string;
   verified: boolean;
 }
 
@@ -92,7 +95,7 @@ export function normalizeQuote(s: string): string {
  */
 export function parseVerdict(
   text: string,
-  task: Pick<GradingTask, 'maxScore' | 'scoreStep'>,
+  task: Pick<GradingTask, 'maxScore' | 'scoreStep'> & { rubricPoints?: GradingTask['rubricPoints'] },
   model: string,
   source = '',
 ): ModelVerdict {
@@ -104,6 +107,42 @@ export function parseVerdict(
     : [];
   const ocrText = str(j.ocr_text ?? j.ocrText, 4000);
   const quoteSource = normalizeQuote(source || ocrText);
+  const confirmedRubric =
+    task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
+  const step = task.scoreStep > 0 ? task.scoreStep : 1;
+
+  // 若任务已有老师确认的结构化采分点，按「精确 id → 精确 label → 忽略大小写 id → 忽略大小写 label」分层匹配，
+  // 服务端按 level 硬算分值，剥夺模型“酌情多加分”的权力，同时防止别名覆盖精确 id。
+  type ConfirmedPoint = NonNullable<typeof confirmedRubric>['points'][number];
+  const exactId = new Map<string, ConfirmedPoint>();
+  const exactLabel = new Map<string, ConfirmedPoint>();
+  const lowerId = new Map<string, ConfirmedPoint>();
+  const lowerLabel = new Map<string, ConfirmedPoint>();
+  if (confirmedRubric) {
+    for (const rp of confirmedRubric.points) {
+      const id = rp.id.trim();
+      const label = rp.label.trim();
+      if (id) {
+        if (!exactId.has(id)) exactId.set(id, rp);
+        const lid = id.toLowerCase();
+        if (!lowerId.has(lid)) lowerId.set(lid, rp);
+      }
+      if (label) {
+        if (!exactLabel.has(label)) exactLabel.set(label, rp);
+        const ll = label.toLowerCase();
+        if (!lowerLabel.has(ll)) lowerLabel.set(ll, rp);
+      }
+    }
+  }
+  const matchRubricPoint = (rawKey: string): ConfirmedPoint | undefined => {
+    const k = rawKey.trim();
+    if (!k) return undefined;
+    const lk = k.toLowerCase();
+    return exactId.get(k) ?? exactLabel.get(k) ?? lowerId.get(lk) ?? lowerLabel.get(lk);
+  };
+  const scoredRubricIds = new Set<string>();
+  const rubricPointScores: Record<string, number> = {};
+  const unmatchedRubrics: string[] = [];
 
   const points: VerdictPoint[] = [];
   if (Array.isArray(j.points)) {
@@ -118,19 +157,60 @@ export function parseVerdict(
             ? 'partial'
             : 'none';
       const quote = str(p.quote, 300);
+      const missing = str(p.missing, 300);
       const nQuote = normalizeQuote(quote);
       // 没有可对照的文字时无法校验，按原样接受；有转录时必须有原文引用
       const verified = level === 'none' || !quoteSource || (nQuote.length >= 2 && quoteSource.includes(nQuote));
-      const delta =
-        level === 'none' || !verified || !Number.isFinite(rawDelta)
-          ? 0
-          : Math.min(Math.max(rawDelta, 0), task.maxScore);
-      points.push({ rubric: str(p.rubric, 20), level, delta, quote, verified });
+      const rubricKey = str(p.rubric, 32);
+
+      let delta: number;
+      if (confirmedRubric) {
+        const matched = matchRubricPoint(rubricKey);
+        if (!matched) {
+          delta = 0;
+          if (level !== 'none' && verified) unmatchedRubrics.push(rubricKey.trim() || '某点');
+        } else if (scoredRubricIds.has(matched.id) || level === 'none' || !verified) {
+          delta = 0;
+        } else {
+          scoredRubricIds.add(matched.id);
+          if (level === 'full') {
+            delta = matched.score;
+          } else if (canGivePartial(matched, step)) {
+            const maxPartial = Math.max(step, Math.round((matched.score - step) * 100) / 100);
+            const fallback = Math.max(step, snapScore(matched.score / 2, maxPartial, step));
+            delta =
+              Number.isFinite(rawDelta) && rawDelta > 0
+                ? Math.max(step, snapScore(rawDelta, maxPartial, step))
+                : fallback;
+          } else {
+            delta = 0;
+          }
+          rubricPointScores[matched.id] = delta;
+        }
+      } else {
+        delta =
+          level === 'none' || !verified || !Number.isFinite(rawDelta)
+            ? 0
+            : Math.min(Math.max(rawDelta, 0), task.maxScore);
+      }
+      points.push({
+        rubric: rubricKey.slice(0, 20),
+        level,
+        delta,
+        quote,
+        ...(missing ? { missing } : {}),
+        verified,
+      });
     }
   }
 
   let score: number;
-  if (points.length) {
+  if (confirmedRubric) {
+    if (!points.length) {
+      throw new ModelOutputError('已确认结构化采分点的题目必须逐点输出 points，模型未返回有效逐点判定');
+    }
+    score = scoreFromPoints(confirmedRubric, rubricPointScores, task.maxScore, task.scoreStep);
+  } else if (points.length) {
     // 总分由逐点得分相加，服务器统一取整和夹取，不让模型自己心算
     score = snapScore(
       points.reduce((s, p) => s + p.delta, 0),
@@ -145,10 +225,18 @@ export function parseVerdict(
   if (dropped.length) {
     reasons.push(`未采信：${dropped.map((p) => p.rubric || '某点').join('、')} 的引用没有在答卷文字中找到，已不计分`);
   }
+  if (unmatchedRubrics.length) {
+    reasons.push(`未采信：${unmatchedRubrics.join('、')} 不在已确认采分点列表中，已不计分`);
+  }
 
   const conf = num(j.confidence);
   let confidence = Number.isFinite(conf) ? Math.min(Math.max(conf > 1 ? conf / 100 : conf, 0), 1) : 0.5;
-  if (dropped.length) confidence = Math.round(Math.max(0.05, confidence - 0.1 * dropped.length) * 100) / 100;
+  const penaltyCount = dropped.length + unmatchedRubrics.length;
+  if (penaltyCount) confidence = Math.round(Math.max(0.05, confidence - 0.1 * penaltyCount) * 100) / 100;
+  // 若已确认采分点下所有有证据的得分点都未能匹配，压低置信度以阻断自动提交，交由人工复核
+  if (confirmedRubric && unmatchedRubrics.length && Object.keys(rubricPointScores).length === 0) {
+    confidence = Math.min(confidence, 0.3);
+  }
 
   return {
     score,
@@ -170,12 +258,13 @@ export function buildOcrPrompt(keywords?: string): string {
     '1. 只转录学生手写的内容，忽略印刷的题目、题号、分值、页眉页脚。',
     '2. 只写你确实能看清的字；无法辨认的字用 □ 代替，看不清几个字就写几个 □。',
     '3. 严禁根据常识、上下文或常见表述补全任何词语，宁可写 □。',
-    '4. 保留学生原有的序号和换行；划掉的内容用「（划掉：…）」标出。',
-    '5. 如果图片中没有手写内容，只输出：（空白）',
+    '4. 忠实保留学生写出的错别字、漏字和病句，严禁自动纠正错别字或润色语句。',
+    '5. 保留学生原有的序号和换行；划掉的内容用「（划掉：…）」标出。',
+    '6. 如果图片中没有手写内容，只输出：（空白）',
   ];
   if (kw) {
     lines.push(
-      `6. 以下为老师提供的可能出现的参考关键词，仅当手写字迹潦草且笔画字形与关键词高度吻合时可参考辨认，严禁凭空编造答卷中未写出的词：${kw}`,
+      `7. 以下为老师提供的可能出现的参考关键词，仅当手写字迹潦草且笔画字形与关键词高度吻合时可参考辨认，严禁凭空编造答卷中未写出的词：${kw}`,
     );
   }
   lines.push('直接输出转录文字，不要解释，不要输出 JSON。');
@@ -211,15 +300,37 @@ export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], tra
   if (target && target !== title) parts.push(`【题目/写作目标】\n${target}`);
   if (targetCommand) parts.push(`【题目要求】\n${targetCommand}`);
   if (reference && reference !== rubric) parts.push(`【参考答案】\n${reference}`);
-  if (rubric) {
-    parts.push(`【评分标准】\n${rubric}`);
+  const confirmedRubric =
+    task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
+  if (rubric) parts.push(`【评分标准】\n${rubric}`);
+  if (confirmedRubric) {
+    const ruleDesc =
+      confirmedRubric.rule.kind === 'best'
+        ? `汇总规则：取得分最高的 ${confirmedRubric.rule.n} 个要点计分，总分不超过 ${task.maxScore} 分。`
+        : `汇总规则：各要点得分累加，总分不超过 ${task.maxScore} 分。`;
+    parts.push(
+      [
+        '【已确认的结构化采分点（必须严格逐点对应）】',
+        ...confirmedRubric.points.map((p) => {
+          const partialNote = canGivePartial(p, task.scoreStep)
+            ? '可给 partial 部分分'
+            : '不可给部分分，仅能判 none 或 full';
+          const ex = p.examples.trim() ? `（典型事例：${p.examples.trim()}）` : '';
+          return `- ${p.id}（${p.label || p.id}，满分 ${p.score} 分，${partialNote}）：${p.text}${ex}`;
+        }),
+        ruleDesc,
+        `points 数组中每条的 rubric 必须填写上面对应的要点编号（${confirmedRubric.points.map((p) => p.id).join('、')}），每个要点至多输出一条；最终总分由系统按你的 level 与采分点分值自动结算。`,
+      ].join('\n'),
+    );
+  }
+  if (rubric || confirmedRubric) {
     parts.push(
       [
         '【评分标准的读法】',
-        '每个标准点由“要点句”和后面的解释组成。学生答出要点句所指向的措施或方向，即算答出该点，给 full；解释里的具体例子、效果和措辞不要求全部出现，也不能因为学生没写解释就降为 partial。',
-        '只有学生表述笼统、与该点方向只是部分沾边，或只说出了其中一半时，才给 partial。',
-        '评分标准里用“如……”举的典型事例，是判断该点是否答出的依据之一；学生答到这些事例，同样算答出对应要点，不要因为学生没有复述要点句而判为未答出。',
-        '同一段作答如果确实同时对应多个不同标准点，可以分别计分；但不要把同一句话拆成多个点重复计分。',
+        '1. 零基默认 0 分：每个采分点初始默认为 none（0 分）。只有从答卷中找到确凿原文证据，且语义精准命中该要点句核心要求时才可给分；严禁替学生脑补潜在意图，严禁给辛苦分、同情分或“沾一点边就给满分”。',
+        '2. 先挑刺，再定档（逆向锚定）：对每个采分点，必须先摘录原文 quote，再在 missing 中严格写明缺陷与缺失（缺了哪个核心概念、哪部分未结合原文/材料、是否只是空泛套话；确无缺陷才填「无」），最后才判定 level（none / partial / full）与 delta。',
+        '3. 严打空泛套话：仅写万能模板、空洞抒情或笼统表态（如“表达了深深的思念/赞美”“突出了人物形象”等）而未落到具体内容、核心关键词或材料依据的，判 none（0 分）或至多 partial，绝不给 full。',
+        '4. 公正底线与典型事例：每个标准点由“要点句”和解释组成，评分标准里用“如……”举的典型事例同样可作为命中依据；措辞不同但确凿命中要点句核心语义的应公正给分，不得因机械字面差异误杀，但绝不可把同一句话拆成多个点重复计分。',
       ].join('\n'),
     );
   }
@@ -233,7 +344,7 @@ export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], tra
         '【老师已确认的评分示例】',
         '以下是本题其他学生的作答（识别文字）和老师最终确认的分数，用于校准本题的评分尺度：',
         ...examples.map((e, i) => `示例${i + 1}（${e.score} 分）：${e.ocrText}`),
-        '这些示例只反映评分尺度，不代表标准答案，也不能照搬分数。请仍然以【评分标准】为准，独立判断这份答卷。',
+        '请特别注意低分与 0 分示例的严格尺度：字数多、语句通顺但未踩到核心采分点的作答同样必须给 0 分或低分。这些示例只反映评分尺度，请仍然以【评分标准】为准，独立判断这份答卷。',
       ].join('\n'),
     );
   }
@@ -246,23 +357,24 @@ export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], tra
       ].join('\n'),
     );
   }
+  const exampleRubricId = confirmedRubric ? confirmedRubric.points[0].id : '①';
   parts.push(
     [
       '要求：',
       transcript
         ? '1. 学生作答内容以【已转录的答卷文字】为准，不要从图片重新识别或补全文字。'
-        : '1. 先逐字识别答卷内容；看不清的地方用 □ 代替，不要臆测。',
-      '2. 逐条对照评分标准输出 points：每个标准点给出 level（full 完整 / partial 部分 / none 未答出）和该点得分 delta。',
+        : '1. 先逐字识别答卷内容；看不清的地方用 □ 代替，不要臆测，不要自动纠正学生的错别字。',
+      '2. 逐条对照评分标准输出 points，每条严格按 quote → missing → level → delta 顺序思考并输出（先找原文、再挑刺写缺失、最后定档给分）。',
       transcript
-        ? '3. 每个 full / partial 点的 quote 必须从【已转录的答卷文字】中原文摘录一段连续文字；没有对应原文时 quote 留空、level 写 none、delta 写 0。不得改写、拼接或从图片中另找。'
+        ? '3. 每个 full / partial 点的 quote 必须从【已转录的答卷文字】中原文摘录一段连续文字；没有对应原文时 quote 留空、missing 写明未提及、level 写 none、delta 写 0。不得改写、拼接或从图片中另找。'
         : '3. 每个 full / partial 点的 quote 必须从你识别出的答卷文字中原文摘录一段连续文字；没有对应原文时不得给分。',
-      '4. 判断语义是否对应，不要因为出现参考答案里的词就给分，也不要因为措辞不同就扣分。',
-      '5. 总分由各点 delta 相加后按评分标准汇总（如“答任意三点得满分”），不要重复计算同一个点。',
+      '4. 坚持零基举证：不给辛苦分和同情分，不因字数多或套话通顺就放水，也不要因为措辞不同但确凿命中核心语义就误扣。',
+      '5. 总分由各点按评分标准汇总（如“答任意三点得满分”），不要重复计算同一个点。',
       '6. 答卷空白、与题目无关或无法辨认时给 0 分，并把 confidence 设低。',
       '7. 只输出一个 JSON 对象，不要输出任何其他文字：',
       transcript
-        ? '{"points": [{"rubric": "①", "level": "full", "delta": 2, "quote": "转录文字中的原文片段"}], "confidence": 0到1之间的数字, "reasons": ["得分/扣分点说明"], "comment": "一句话评语"}'
-        : '{"points": [{"rubric": "①", "level": "full", "delta": 2, "quote": "识别文字中的原文片段"}], "confidence": 0到1之间的数字, "ocr_text": "识别出的答卷文字", "reasons": ["得分/扣分点说明"], "comment": "一句话评语"}',
+        ? `{"points": [{"rubric": "${exampleRubricId}", "quote": "转录文字中的连续原文片段，无则留空", "missing": "先写缺失的核心要点/未结合原文处/是否空泛套话，无缺陷填无", "level": "none", "delta": 0}], "confidence": 0到1之间的数字, "reasons": ["得分/扣分点说明"], "comment": "一句话评语"}`
+        : `{"points": [{"rubric": "${exampleRubricId}", "quote": "识别文字中的连续原文片段，无则留空", "missing": "先写缺失的核心要点/未结合原文处/是否空泛套话，无缺陷填无", "level": "none", "delta": 0}], "confidence": 0到1之间的数字, "ocr_text": "识别出的答卷文字", "reasons": ["得分/扣分点说明"], "comment": "一句话评语"}`,
     ].join('\n'),
   );
   return parts.join('\n\n');
