@@ -278,7 +278,6 @@ export interface AdminModelProfile {
     reasoningEffort: string;
     ocrReasoningEffort: string;
     sampleCount: number;
-    scoreWithImage: boolean;
     timeoutMs: number;
   };
   /** 哪些字段来自控制台（其余沿用环境变量） */

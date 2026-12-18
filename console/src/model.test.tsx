@@ -16,7 +16,6 @@ const profile = (over: Record<string, unknown> = {}) => ({
     maxTokens: 8000,
     reasoningEffort: 'low',
     sampleCount: 1,
-    scoreWithImage: true,
     timeoutMs: 60000,
   },
   overrides: ['model'],

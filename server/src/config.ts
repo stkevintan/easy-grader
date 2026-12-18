@@ -34,8 +34,6 @@ export interface AppConfig {
     maxRetries: number;
     /** 首次重试的等待毫秒数，之后每次翻倍 */
     retryDelayMs: number;
-    /** 评分阶段是否把答卷图片一起发给模型；设为 false 只用转录文字，杜绝重新读图编造 */
-    scoreWithImage: boolean;
     /** 评分阶段并行采样次数，取中位数；1 表示只调用一次 */
     sampleCount: number;
   };
@@ -105,7 +103,6 @@ const PROFILE_KEYS: Record<string, 'string' | 'number' | 'boolean'> = {
   maxTokens: 'number',
   reasoningEffort: 'string',
   ocrReasoningEffort: 'string',
-  scoreWithImage: 'boolean',
   sampleCount: 'number',
 };
 
@@ -216,7 +213,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       ocrApiKey: (env.MODEL_OCR_API_KEY || '').trim(),
       maxRetries: Math.min(5, Math.max(0, Math.floor(num(env.MODEL_MAX_RETRIES, 2)))),
       retryDelayMs: Math.max(0, num(env.MODEL_RETRY_DELAY_MS, 800)),
-      scoreWithImage: bool(env.SCORE_WITH_IMAGE, true),
       sampleCount: Math.min(5, Math.max(1, Math.floor(num(env.MODEL_SAMPLE_COUNT, 1)))),
     },
     modelProfiles: parseModelProfiles(env.MODEL_PROFILES),

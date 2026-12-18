@@ -251,7 +251,6 @@ export class ModelProfile {
   /** 独立识图 API Key；null 表示沿用环境变量或主模型 API Key */
   @Column({ type: 'varchar', nullable: true }) ocrApiKey!: string | null;
   @Column({ type: 'integer', nullable: true }) sampleCount!: number | null;
-  @Column({ type: 'boolean', nullable: true }) scoreWithImage!: boolean | null;
   @Column({ type: 'integer', nullable: true }) timeoutMs!: number | null;
   /** 最近一次视觉探测的结果；保存前必须为 true */
   @Column({ type: 'boolean', default: false }) visionOk!: boolean;

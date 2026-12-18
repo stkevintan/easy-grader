@@ -152,7 +152,7 @@ describe('Easy Grader server (e2e)', () => {
     const def = r.body.profiles.find((p: { name: string }) => p.name === 'default');
     // 测试环境没配 MODEL_API_KEY：应当明确报出来，而不是假装可用
     expect(def).toMatchObject({ apiKeyConfigured: false, ready: false });
-    expect(def.params).toMatchObject({ sampleCount: 1, scoreWithImage: true });
+    expect(def.params).toMatchObject({ sampleCount: 1 });
     expect(Array.isArray(r.body.usage)).toBe(true);
     expect(JSON.stringify(r.body)).not.toMatch(/apiKey"?\s*:\s*"/);
     await http.get('/api/admin/model').set(auth(userToken)).expect(403);
@@ -220,7 +220,7 @@ describe('Easy Grader server (e2e)', () => {
 
     await http.delete('/api/admin/model/fast').set(auth(adminToken)).expect(200);
 
-    // 独立识图模型：主模型为纯文本（no-vision），开启 scoreWithImage 时被拒，关闭 scoreWithImage 且识图模型可读图时允许保存
+    // 独立识图模型：两阶段模式下打分阶段不发图，主模型为纯文本（no-vision）且识图模型可读图时直接允许保存；识图模型不能读图时被拒
     await http
       .put('/api/admin/model/split')
       .set(auth(adminToken))
@@ -228,10 +228,9 @@ describe('Easy Grader server (e2e)', () => {
         model: 'no-vision',
         baseUrl: 'https://example.com/v1',
         apiKey: 'sk-main',
-        ocrModel: 'qwen-vl-max',
+        ocrModel: 'no-vision',
         ocrBaseUrl: 'https://ocr.example.com/v1/',
         ocrApiKey: 'sk-ocr',
-        scoreWithImage: true,
       })
       .expect(400);
 
@@ -245,7 +244,6 @@ describe('Easy Grader server (e2e)', () => {
         ocrModel: 'qwen-vl-max',
         ocrBaseUrl: 'https://ocr.example.com/v1/',
         ocrApiKey: 'sk-ocr',
-        scoreWithImage: false,
       })
       .expect(200);
     const split = splitSaved.body.profiles.find((p: { name: string }) => p.name === 'split');
@@ -730,7 +728,6 @@ describe('OpenAI 兼容模型接入', () => {
       GOLD_ENABLED: 'true',
       GOLD_MAX_EXAMPLES: '4',
       MODEL_SAMPLE_COUNT: '3',
-      SCORE_WITH_IMAGE: 'false',
       MODEL_PROFILES: JSON.stringify({ cheap: { name: 'qwen-vl-cheap', sampleCount: 1 } }),
     } as NodeJS.ProcessEnv);
     const mod = await Test.createTestingModule({ imports: [AppModule.forRoot(cfg)] })
@@ -815,7 +812,7 @@ describe('OpenAI 兼容模型接入', () => {
     expect(ocrCall.body.messages[0].content[0].text).not.toContain('【评分标准】');
     expect(ocrCall.body.messages[0].content[1]).toEqual({ type: 'image_url', image_url: { url: img } });
 
-    // 第二次请求拿固定转录 + 评分标准打分；SCORE_WITH_IMAGE=false 时不带图片，content 为纯字符串以兼容纯文本模型
+    // 第二次请求拿固定转录 + 评分标准打分；两阶段模式下不带图片，content 为纯字符串以兼容纯文本模型
     const call = seen[1];
     expect(typeof call.body.messages[0].content).toBe('string');
     expect(call.body.messages[0].content).toContain('满分：6 分');
@@ -1279,12 +1276,10 @@ describe('纯函数', () => {
     expect(parseVerdict(four, { maxScore: 6, scoreStep: 1 }, 'm', '①强化关键核心技术攻关，实现自主可控').score).toBe(6);
   });
 
-  it('采样配置夹取；SCORE_WITH_IMAGE 可关闭', () => {
+  it('采样配置夹取', () => {
     const base = { DB_PATH: ':memory:' } as NodeJS.ProcessEnv;
     expect(loadConfig({ ...base, MODEL_SAMPLE_COUNT: '9' }).model.sampleCount).toBe(5);
     expect(loadConfig({ ...base, MODEL_SAMPLE_COUNT: '0' }).model.sampleCount).toBe(1);
-    expect(loadConfig({ ...base, SCORE_WITH_IMAGE: 'false' }).model.scoreWithImage).toBe(false);
-    expect(loadConfig(base).model.scoreWithImage).toBe(true);
   });
 
   it('host 匹配', () => {

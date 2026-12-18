@@ -18,7 +18,6 @@ export const PROFILE_FIELDS = [
   'reasoningEffort',
   'ocrReasoningEffort',
   'sampleCount',
-  'scoreWithImage',
   'timeoutMs',
 ] as const;
 
@@ -36,7 +35,6 @@ export type ProfilePatch = Partial<{
   /** 转录阶段的思考强度；空字符串表示不传 */
   ocrReasoningEffort: string;
   sampleCount: number;
-  scoreWithImage: boolean;
   timeoutMs: number;
 }>;
 
@@ -55,7 +53,6 @@ export interface ProfileView {
     reasoningEffort: string;
     ocrReasoningEffort: string;
     sampleCount: number;
-    scoreWithImage: boolean;
     timeoutMs: number;
   };
   /** 哪些字段来自控制台（其余沿用环境变量） */
@@ -123,7 +120,6 @@ export class ModelProfilesService implements OnModuleInit {
       if (row.reasoningEffort != null) out.reasoningEffort = row.reasoningEffort as ModelConfig['reasoningEffort'];
       if (row.ocrReasoningEffort != null) out.ocrReasoningEffort = row.ocrReasoningEffort as ModelConfig['ocrReasoningEffort'];
       if (row.sampleCount != null) out.sampleCount = row.sampleCount;
-      if (row.scoreWithImage != null) out.scoreWithImage = row.scoreWithImage;
       if (row.timeoutMs != null) out.timeoutMs = row.timeoutMs;
     }
     out.baseUrl = (out.baseUrl || '').replace(/\/+$/, '');
@@ -159,7 +155,6 @@ export class ModelProfilesService implements OnModuleInit {
         reasoningEffort: m.reasoningEffort || '',
         ocrReasoningEffort: m.ocrReasoningEffort ?? '',
         sampleCount: m.sampleCount,
-        scoreWithImage: m.scoreWithImage,
         timeoutMs: m.timeoutMs,
       },
       overrides,
@@ -206,7 +201,6 @@ export class ModelProfilesService implements OnModuleInit {
     if (patch.reasoningEffort !== undefined) next.reasoningEffort = patch.reasoningEffort as ModelConfig['reasoningEffort'];
     if (patch.ocrReasoningEffort !== undefined) next.ocrReasoningEffort = patch.ocrReasoningEffort as ModelConfig['ocrReasoningEffort'];
     if (patch.sampleCount !== undefined) next.sampleCount = patch.sampleCount;
-    if (patch.scoreWithImage !== undefined) next.scoreWithImage = patch.scoreWithImage;
     if (patch.timeoutMs !== undefined) next.timeoutMs = patch.timeoutMs;
 
     // 打分强度改了以后，转录强度要按同一套优先级重算（否则探测用的还是旧的继承值）
@@ -233,7 +227,7 @@ export class ModelProfilesService implements OnModuleInit {
 
     const ocrNext = resolveOcrModelConfig(next);
     const separateOcr = hasSeparateOcrModel(next);
-    const mainVisionNeeded = (next.scoreWithImage || !this.cfg.ocr.twoPass) && separateOcr;
+    const mainVisionNeeded = !this.cfg.ocr.twoPass && separateOcr;
     const ocrChanged =
       patch.ocrModel !== undefined ||
       patch.ocrBaseUrl !== undefined ||
@@ -246,7 +240,6 @@ export class ModelProfilesService implements OnModuleInit {
       patch.model !== undefined ||
       patch.baseUrl !== undefined ||
       patch.apiKey !== undefined ||
-      patch.scoreWithImage !== undefined ||
       !row.visionOk;
 
     if (ocrChanged || (mainVisionNeeded && mainChanged)) {
@@ -264,7 +257,7 @@ export class ModelProfilesService implements OnModuleInit {
         row.visionError = mainProbe.error;
         row.visionCheckedAt = new Date();
         if (!mainProbe.ok) {
-          throw new BadRequestException(`打分模型开启了「打分阶段发图」但不能读图，请取消勾选该选项或更换视觉模型：${mainProbe.error}`);
+          throw new BadRequestException(`当前关闭了分阶段转录（OCR_TWO_PASS=false），主模型也必须支持读图：${mainProbe.error}`);
         }
       }
     }
@@ -280,7 +273,6 @@ export class ModelProfilesService implements OnModuleInit {
     if (patch.reasoningEffort !== undefined) row.reasoningEffort = patch.reasoningEffort;
     if (patch.ocrReasoningEffort !== undefined) row.ocrReasoningEffort = patch.ocrReasoningEffort;
     if (patch.sampleCount !== undefined) row.sampleCount = patch.sampleCount;
-    if (patch.scoreWithImage !== undefined) row.scoreWithImage = patch.scoreWithImage;
     if (patch.timeoutMs !== undefined) row.timeoutMs = patch.timeoutMs;
     row.updatedBy = actor.id;
     row.updatedByName = actor.name;
@@ -297,10 +289,10 @@ export class ModelProfilesService implements OnModuleInit {
     let probe = await this.vision.probe(ocrCfg);
     if (!probe.ok && separateOcr) {
       probe = { ...probe, error: `识图模型探测失败：${probe.error}` };
-    } else if (probe.ok && (cfg.scoreWithImage || !this.cfg.ocr.twoPass) && separateOcr) {
+    } else if (probe.ok && !this.cfg.ocr.twoPass && separateOcr) {
       const mainProbe = await this.vision.probe({ ...cfg, ocrReasoningEffort: cfg.reasoningEffort });
       if (!mainProbe.ok) {
-        probe = { ...mainProbe, error: `打分模型开启了「打分阶段发图」但读图失败：${mainProbe.error}` };
+        probe = { ...mainProbe, error: `当前关闭了分阶段转录（OCR_TWO_PASS=false），主模型读图失败：${mainProbe.error}` };
       }
     }
     // 探测期间别人可能改了这个方案：只把视觉结果写到当前这一行，别整行覆盖。

@@ -40,7 +40,6 @@ class UpdateModelDto {
   @IsOptional() @IsString() @MaxLength(300) ocrBaseUrl?: string;
   @IsOptional() @IsString() @MaxLength(400) ocrApiKey?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(5) sampleCount?: number;
-  @IsOptional() @IsBoolean() scoreWithImage?: boolean;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1000) @Max(120_000) timeoutMs?: number;
 }
 

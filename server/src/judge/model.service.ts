@@ -503,8 +503,8 @@ export class ModelService implements OnModuleInit {
       // 第二阶段：拿固定的转录文字 + 评分标准打分
       stage = 'score';
       prompt = buildPrompt(task, examples, transcript || undefined);
-      // 默认不再把图片发给评分阶段：学生作答只以转录文字为准，从机制上杜绝重新读图编造
-      const image = m.scoreWithImage ? imageDataUrl : undefined;
+      // 两阶段模式下评分阶段不发图：学生作答只以转录文字为准，让识图模型与打分模型各司其职
+      const image = transcript ? undefined : imageDataUrl;
       const sampleCount = m.sampleCount;
       const results = await Promise.allSettled(
         Array.from({ length: sampleCount }, () =>
