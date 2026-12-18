@@ -444,6 +444,9 @@ export class ModelService implements OnModuleInit {
         if (!this.isUsable(ocrM)) {
           throw new ServiceUnavailableException(`识图模型 ${ocrProfile} 缺少 baseUrl / apiKey / name，请联系管理员`);
         }
+        if (this.profiles.isKnownTextOnly(ocrProfile)) {
+          throw new ServiceUnavailableException(`识图模型 ${ocrProfile} 仅支持文本，无法识图，请在管理后台配置支持视觉的识图模型`);
+        }
         const rawTaskKw = task.question?.content?.keywords;
         const effectiveKw = ocrKeywords?.trim() || (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
         const ocrPrompt = buildOcrPrompt(effectiveKw);
@@ -511,6 +514,9 @@ export class ModelService implements OnModuleInit {
       prompt = buildPrompt(task, examples, transcript || undefined);
       // 两阶段模式下评分阶段固定不发图：学生作答只以识图文字为准，从机制上杜绝重新读图编造，并直接兼容纯文本模型
       const image = transcript ? undefined : imageDataUrl;
+      if (image && this.profiles.isKnownTextOnly(scoringProfile)) {
+        throw new ServiceUnavailableException(`单阶段模式（OCR_TWO_PASS=false）下评分模型 ${scoringProfile} 必须支持视觉，请在管理后台更换支持视觉的模型`);
+      }
       const sampleCount = m.sampleCount;
       const results = await Promise.allSettled(
         Array.from({ length: sampleCount }, () =>
@@ -734,6 +740,9 @@ export class ModelService implements OnModuleInit {
         throw new ServiceUnavailableException(`识图模型 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
       }
       return { text: '（mock 模式：未配置模型 API Key，无法识别图片文字）' };
+    }
+    if (this.profiles.isKnownTextOnly(profile)) {
+      throw new ServiceUnavailableException(`识图模型 ${profile} 仅支持文本，无法识图，请在管理后台配置支持视觉的识图模型`);
     }
     const prompt = [
       '请准确提取图片中的全部文字内容（可能是试卷题干、参考答案或评分细则）。',

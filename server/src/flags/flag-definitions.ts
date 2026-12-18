@@ -27,6 +27,8 @@ export interface FlagValidateContext {
   models: string[];
   /** 已通过视觉探测、支持识图的模型标识 */
   visionModels: string[];
+  /** 是否开启两阶段（识图 + 纯文本评分）；关闭时评分模型也必须支持视觉 */
+  ocrTwoPass: boolean;
 }
 
 export const VERSION_RE = /^\d+(\.\d+){0,3}$/;
@@ -91,12 +93,20 @@ export const FLAG_DEFINITIONS: FlagDefinition[] = [
     key: 'scoring_model',
     type: 'string',
     default: 'default',
-    description: '评分模型：用于纯文本评分、细则优化、要点拆解与内容核查（支持任意模型），可按全局、组织或用户覆盖',
+    description: '评分模型：用于纯文本评分、细则优化、要点拆解与内容核查（两阶段模式下支持任意模型；单阶段模式需支持视觉），可按全局、组织或用户覆盖',
     owner: 'Kevin Tan',
     removeBy: 'permanent',
     client: false,
-    validate: (v, ctx) =>
-      typeof v === 'string' && ctx.models.includes(v) ? null : `可选：${ctx.models.join(' / ')}`,
+    validate: (v, ctx) => {
+      if (!ctx.ocrTwoPass) {
+        return typeof v === 'string' && ctx.visionModels.includes(v)
+          ? null
+          : ctx.visionModels.length
+            ? `单阶段模式（OCR_TWO_PASS=false）下评分模型必须支持视觉（可选：${ctx.visionModels.join(' / ')}）`
+            : '单阶段模式（OCR_TWO_PASS=false）下评分模型必须支持视觉，请先在「模型」页探测视觉能力';
+      }
+      return typeof v === 'string' && ctx.models.includes(v) ? null : `可选：${ctx.models.join(' / ')}`;
+    },
   },
 ];
 

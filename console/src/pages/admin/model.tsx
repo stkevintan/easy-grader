@@ -20,6 +20,7 @@ const fmtTime = (s: string | null) => (s ? new Date(s).toLocaleString('zh-CN', {
 interface FlagsResp {
   models: string[];
   visionModels: string[];
+  ocrTwoPass?: boolean;
   flags: FlagDef[];
 }
 
@@ -110,13 +111,21 @@ export function AdminModelPage() {
 
   const visionModels = f?.visionModels ?? d?.profiles.filter((p) => p.vision.ok).map((p) => p.name) ?? [];
   const allModels = f?.models ?? d?.profiles.map((p) => p.name) ?? ['default'];
+  const ocrTwoPass = f?.ocrTwoPass ?? d?.fixed.ocrTwoPass ?? true;
+  const scoringModels = ocrTwoPass ? allModels : visionModels;
   const effectiveOcrVisionOk = visionModels.includes(currentOcrDefault);
+  const flagsReady = Boolean(f && !flagsQ.isError);
 
   const saveDefaults = async () => {
     setError(null);
     setNotice('');
+    if (!flagsReady) return;
     if (!visionModels.includes(ocrDraft)) {
       setError(new Error('识图模型只能选择已通过视觉探测的模型'));
+      return;
+    }
+    if (!scoringModels.includes(scoringDraft)) {
+      setError(new Error(ocrTwoPass ? '请选择有效的评分模型' : '单阶段模式（OCR_TWO_PASS=false）下评分模型必须支持视觉'));
       return;
     }
     setSavingDefaults(true);
@@ -266,6 +275,7 @@ export function AdminModelPage() {
       {notice && <p className="text-sm text-green-600">{notice}</p>}
       <ErrorText error={error} />
       <ErrorText error={q.error} />
+      <ErrorText error={flagsQ.error} />
       {q.isLoading && <Empty text="加载中…" />}
       {d && (
         <>
@@ -276,6 +286,7 @@ export function AdminModelPage() {
                 <span>识图模型（仅支持视觉）</span>
                 <select
                   className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
+                  disabled={!flagsReady}
                   value={visionModels.includes(ocrDraft) ? ocrDraft : ''}
                   onChange={(e) => setOcrDraft(e.target.value)}
                 >
@@ -288,21 +299,27 @@ export function AdminModelPage() {
                 </select>
               </label>
               <label className="flex flex-col gap-1 text-xs text-slate-600">
-                <span>评分模型（纯文本评分）</span>
+                <span>{ocrTwoPass ? '评分模型（纯文本评分）' : '评分模型（单阶段需支持视觉）'}</span>
                 <select
                   className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
-                  value={scoringDraft}
+                  disabled={!flagsReady}
+                  value={scoringModels.includes(scoringDraft) ? scoringDraft : ''}
                   onChange={(e) => setScoringDraft(e.target.value)}
                 >
-                  {allModels.map((m) => (
+                  {!scoringModels.includes(scoringDraft) && <option value="">（请选择支持视觉的模型）</option>}
+                  {scoringModels.map((m) => (
                     <option key={m} value={m}>
                       {m}
                     </option>
                   ))}
                 </select>
               </label>
-              <Button variant="primary" disabled={savingDefaults || !visionModels.includes(ocrDraft)} onClick={saveDefaults}>
-                {savingDefaults ? '保存中…' : '保存默认分配'}
+              <Button
+                variant="primary"
+                disabled={!flagsReady || savingDefaults || !visionModels.includes(ocrDraft) || !scoringModels.includes(scoringDraft)}
+                onClick={saveDefaults}
+              >
+                {savingDefaults ? '保存中…' : flagsQ.isLoading ? '加载分配中…' : '保存默认分配'}
               </Button>
             </div>
             <p className="mt-2 text-xs text-slate-500">

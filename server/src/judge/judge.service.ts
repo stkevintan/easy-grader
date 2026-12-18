@@ -243,7 +243,7 @@ export class JudgeService {
         this.flags.get<string>('ocr_model', userId),
         this.flags.get<string>('scoring_model', userId),
       ]);
-      rec.modelProfile = (ocrProfile === scoringProfile ? scoringProfile : `${ocrProfile} → ${scoringProfile}`).slice(0, 64);
+      rec.modelProfile = ocrProfile === scoringProfile ? scoringProfile : `${ocrProfile} → ${scoringProfile}`;
       const v = await this.model.grade(task, image, sha256, rec.id, examples, { ocrProfile, scoringProfile }, ocrKeywords);
       Object.assign(rec, {
         status: 'done',

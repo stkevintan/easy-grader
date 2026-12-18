@@ -938,6 +938,26 @@ describe('OpenAI 兼容模型接入', () => {
     const mine = await http.get('/api/flags').set(h).expect(200);
     expect(mine.body.flags).not.toHaveProperty('ocr_model');
     expect(mine.body.flags).not.toHaveProperty('scoring_model');
+
+    // default 改成纯文本模型并去掉 ocr_model 覆盖后，回退到 default 时直接拦截，不向纯文本模型发图
+    await http
+      .put('/api/admin/model/default')
+      .set(ah)
+      .send({ model: 'no-vision', baseUrl: 'http://model.test/v1' })
+      .expect(200);
+    await http.delete('/api/admin/flags/ocr_model').query({ scope: 'user', targetId: reg.body.user.id }).set(ah).expect(200);
+    const beforeBlocked = seen.length;
+    const blocked = await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('profile-blocked') }).expect(503);
+    expect(blocked.body.message).toContain('仅支持文本');
+    expect(seen.length).toBe(beforeBlocked);
+  });
+
+  it('单阶段模式（OCR_TWO_PASS=false）下 scoring_model 拒绝纯文本模型', async () => {
+    const { checkFlagValue, FLAG_BY_KEY } = await import('../src/flags/flag-definitions');
+    const scoringDef = FLAG_BY_KEY.get('scoring_model')!;
+    expect(checkFlagValue(scoringDef, 'text-only', { models: ['default', 'text-only'], visionModels: ['default'], ocrTwoPass: true })).toBeNull();
+    expect(checkFlagValue(scoringDef, 'text-only', { models: ['default', 'text-only'], visionModels: ['default'], ocrTwoPass: false })).toContain('OCR_TWO_PASS=false');
+    expect(checkFlagValue(scoringDef, 'default', { models: ['default', 'text-only'], visionModels: ['default'], ocrTwoPass: false })).toBeNull();
   });
 });
 

@@ -38,7 +38,7 @@ export function AdminFlagsPage() {
   const [notice, setNotice] = useState('');
   const flags = useQuery({
     queryKey: ['admin-flags'],
-    queryFn: () => api<{ models: string[]; visionModels: string[]; flags: FlagDef[] }>('GET', '/api/admin/flags'),
+    queryFn: () => api<{ models: string[]; visionModels: string[]; ocrTwoPass?: boolean; flags: FlagDef[] }>('GET', '/api/admin/flags'),
   });
   const audit = useQuery({
     queryKey: ['admin-flags-audit'],
@@ -60,6 +60,7 @@ export function AdminFlagsPage() {
   const close = () => setModal(null);
   const models = flags.data?.models ?? ['default'];
   const visionModels = flags.data?.visionModels ?? [];
+  const ocrTwoPass = flags.data?.ocrTwoPass ?? true;
 
   return (
     <div className="flex flex-col gap-3">
@@ -137,6 +138,7 @@ export function AdminFlagsPage() {
           orgs={modal.orgs}
           models={models}
           visionModels={visionModels}
+          ocrTwoPass={ocrTwoPass}
           onSaved={() => {
             setNotice('已保存，扩展最晚 5 分钟内生效');
             refresh();
@@ -166,6 +168,7 @@ function FlagDialog({
   orgs,
   models,
   visionModels,
+  ocrTwoPass,
   onSaved,
   onClose,
 }: {
@@ -174,9 +177,11 @@ function FlagDialog({
   orgs: OrgOption[];
   models: string[];
   visionModels: string[];
+  ocrTwoPass: boolean;
   onSaved: () => void;
   onClose: () => void;
 }) {
+  const scoringChoices = ocrTwoPass ? models : visionModels;
   const valueField: DialogField =
     flag.type === 'boolean'
       ? { name: 'value', label: '取值', type: 'select', options: [['true', '开'], ['false', '关']], value: String(o ? o.value : !flag.default) }
@@ -189,7 +194,13 @@ function FlagDialog({
             value: visionModels.includes(String(o ? o.value : flag.default)) ? String(o ? o.value : flag.default) : (visionModels[0] ?? ''),
           }
         : flag.key === 'scoring_model'
-          ? { name: 'value', label: '评分模型', type: 'select', options: models.map((p): [string, string] => [p, p]), value: String(o ? o.value : flag.default) }
+          ? {
+              name: 'value',
+              label: ocrTwoPass ? '评分模型' : '评分模型（单阶段需支持视觉）',
+              type: 'select',
+              options: scoringChoices.length ? scoringChoices.map((p): [string, string] => [p, p]) : [['', '（暂无支持视觉的模型，请先在模型页探测）']],
+              value: scoringChoices.includes(String(o ? o.value : flag.default)) ? String(o ? o.value : flag.default) : (scoringChoices[0] ?? ''),
+            }
           : {
               name: 'value',
               label: '取值',

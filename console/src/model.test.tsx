@@ -94,4 +94,13 @@ describe('管理端模型页', () => {
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/api/admin/model/fast/test'))).toBe(true));
     expect(await screen.findByText(/「fast」仅支持文本/)).toBeInTheDocument();
   });
+
+  it('flags 加载失败时禁用全局默认分配保存，防止误覆盖为 default', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).includes('/api/admin/flags') ? json(500, { message: 'boom' }) : json(200, info()),
+    );
+    renderPage();
+    await screen.findByText('qwen-vl-plus');
+    expect(screen.getByRole('button', { name: '保存默认分配' })).toBeDisabled();
+  });
 });

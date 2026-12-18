@@ -16,6 +16,7 @@ type Modal =
 interface FlagsResp {
   models: string[];
   visionModels: string[];
+  ocrTwoPass?: boolean;
   flags: FlagDef[];
 }
 
@@ -36,6 +37,9 @@ export function AdminOrgsPage() {
   };
   const models = flagsQ.data?.models ?? ['default'];
   const visionModels = flagsQ.data?.visionModels ?? [];
+  const ocrTwoPass = flagsQ.data?.ocrTwoPass ?? true;
+  const scoringModels = ocrTwoPass ? models : visionModels;
+  const flagsReady = Boolean(flagsQ.data && !flagsQ.isError);
 
   return (
     <>
@@ -105,44 +109,51 @@ export function AdminOrgsPage() {
           onClose={close}
         />
       )}
-      {modal?.kind === 'models' && (
-        <Dialog
-          title={`模型配置：${modal.org.name}`}
-          fields={[
-            {
-              name: 'ocrModel',
-              label: '识图模型（仅支持视觉）',
-              type: 'select',
-              value: orgFlag(modal.org.id, 'ocr_model')?.valid ? String(orgFlag(modal.org.id, 'ocr_model')!.value) : '',
-              options: [['', '沿用全局默认'], ...visionModels.map((m): [string, string] => [m, m])],
-              hint: visionModels.length ? '只列出在「模型」页通过视觉探测的模型' : '暂无通过视觉探测的模型，请先在「模型」页探测',
-            },
-            {
-              name: 'scoringModel',
-              label: '评分模型（纯文本评分）',
-              type: 'select',
-              value: orgFlag(modal.org.id, 'scoring_model')?.valid ? String(orgFlag(modal.org.id, 'scoring_model')!.value) : '',
-              options: [['', '沿用全局默认'], ...models.map((m): [string, string] => [m, m])],
-            },
-          ]}
-          submitText="保存"
-          onSubmit={async (v) => {
-            const orgId = modal.org.id;
-            const apply = async (key: 'ocr_model' | 'scoring_model', next: string) => {
-              const cur = orgFlag(orgId, key);
-              if (next) {
-                await api('PUT', `/api/admin/flags/${key}`, { scope: 'org', targetId: orgId, value: next });
-              } else if (cur) {
-                await api('DELETE', `/api/admin/flags/${key}?${qs({ scope: 'org', targetId: orgId })}`);
-              }
-            };
-            await apply('ocr_model', String(v.ocrModel ?? ''));
-            await apply('scoring_model', String(v.scoringModel ?? ''));
-            refresh();
-          }}
-          onClose={close}
-        />
-      )}
+      {modal?.kind === 'models' &&
+        (flagsReady ? (
+          <Dialog
+            title={`模型配置：${modal.org.name}`}
+            fields={[
+              {
+                name: 'ocrModel',
+                label: '识图模型（仅支持视觉）',
+                type: 'select',
+                value: orgFlag(modal.org.id, 'ocr_model')?.valid ? String(orgFlag(modal.org.id, 'ocr_model')!.value) : '',
+                options: [['', '沿用全局默认'], ...visionModels.map((m): [string, string] => [m, m])],
+                hint: visionModels.length ? '只列出在「模型」页通过视觉探测的模型' : '暂无通过视觉探测的模型，请先在「模型」页探测',
+              },
+              {
+                name: 'scoringModel',
+                label: ocrTwoPass ? '评分模型（纯文本评分）' : '评分模型（单阶段需支持视觉）',
+                type: 'select',
+                value: orgFlag(modal.org.id, 'scoring_model')?.valid ? String(orgFlag(modal.org.id, 'scoring_model')!.value) : '',
+                options: [['', '沿用全局默认'], ...scoringModels.map((m): [string, string] => [m, m])],
+              },
+            ]}
+            submitText="保存"
+            onSubmit={async (v) => {
+              const orgId = modal.org.id;
+              const apply = async (key: 'ocr_model' | 'scoring_model', next: string) => {
+                const cur = orgFlag(orgId, key);
+                if (next) {
+                  await api('PUT', `/api/admin/flags/${key}`, { scope: 'org', targetId: orgId, value: next });
+                } else if (cur) {
+                  await api('DELETE', `/api/admin/flags/${key}?${qs({ scope: 'org', targetId: orgId })}`);
+                }
+              };
+              await apply('ocr_model', String(v.ocrModel ?? ''));
+              await apply('scoring_model', String(v.scoringModel ?? ''));
+              refresh();
+            }}
+            onClose={close}
+          />
+        ) : (
+          <Dialog
+            title={`模型配置：${modal.org.name}`}
+            extra={flagsQ.isError ? <ErrorText error={flagsQ.error} /> : <Empty text="正在加载模型分配…" />}
+            onClose={close}
+          />
+        ))}
       {modal?.kind === 'toggle' && (
         <Confirm
           title={modal.org.enabled ? '停用组织' : '启用组织'}

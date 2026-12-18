@@ -84,6 +84,12 @@ export class ModelProfilesService implements OnModuleInit {
     return this.names().filter((n) => this.rows.get(n)?.visionOk === true);
   }
 
+  /** 是否已探测并确认不支持视觉（未探测过的环境变量默认模型不误拦，已确认仅文本的直接拦截） */
+  isKnownTextOnly(name: string): boolean {
+    const row = this.rows.get(name);
+    return Boolean(row && row.visionCheckedAt && !row.visionOk);
+  }
+
   has(name: string): boolean {
     return name === 'default' || this.rows.has(name) || Object.hasOwn(this.cfg.modelProfiles, name);
   }
