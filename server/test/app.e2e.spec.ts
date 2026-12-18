@@ -966,6 +966,43 @@ describe('OpenAI 兼容模型接入', () => {
     const ah = { authorization: `Bearer ${admin.body.token}` };
     const fakePort = (fake.address() as import('node:net').AddressInfo).port;
     const baseUrl = `http://127.0.0.1:${fakePort}/v1`;
+    const { VisionService } = await import('../src/judge/vision.service');
+    const realVision = new VisionService(loadConfig({ DB_PATH: ':memory:' }));
+    reply = '7';
+    const beforeProbe = seen.length;
+    const qwenProbe = await realVision.probe({
+      baseUrl,
+      apiKey: 'sk-q',
+      name: 'qwen4-max',
+      timeoutMs: 5000,
+      temperature: 0.1,
+      maxTokens: 1024,
+      reasoningEffort: 'none',
+      maxRetries: 0,
+      retryDelayMs: 0,
+      sampleCount: 1,
+    });
+    const gptProbe = await realVision.probe({
+      baseUrl,
+      apiKey: 'sk-g',
+      name: 'gpt-5-mini',
+      timeoutMs: 5000,
+      temperature: 0.1,
+      maxTokens: 1024,
+      reasoningEffort: 'none',
+      maxRetries: 0,
+      retryDelayMs: 0,
+      sampleCount: 1,
+    });
+    expect(qwenProbe.ok).toBe(true);
+    expect(gptProbe.ok).toBe(true);
+    const probeCalls = seen.slice(beforeProbe);
+    expect(probeCalls).toHaveLength(2);
+    expect(probeCalls[0].body.model).toBe('qwen4-max');
+    expect(probeCalls[0].body.enable_thinking).toBe(false);
+    expect(probeCalls[1].body.model).toBe('gpt-5-mini');
+    expect(probeCalls[1].body).not.toHaveProperty('enable_thinking');
+
     await http
       .put('/api/admin/model/qwen-fast')
       .set(ah)

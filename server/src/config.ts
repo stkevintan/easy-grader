@@ -136,6 +136,14 @@ const bool = (v: string | undefined, d: boolean) =>
   v === undefined || v === '' ? d : ['1', 'true', 'yes', 'on'].includes(v.toLowerCase());
 
 /**
+ * DashScope / Qwen 思考模型常忽略 OpenAI 的 reasoning_effort="none"，
+ * 需要同时发送 enable_thinking: false 才能真正关闭思考链；非 Qwen/DashScope 端点不附带，避免 400。
+ */
+export function shouldDisableThinking(baseUrl: string, modelName: string, reasoningEffort: string): boolean {
+  return reasoningEffort === 'none' && (/dashscope|qianwen|aliyuncs/i.test(baseUrl) || /^qwen/i.test(modelName));
+}
+
+/**
  * 思考强度：未设置时用 low。
  * none / minimal / low / medium / high 原样发给服务商；
  * off / default / disabled 表示不传这个参数（交给服务商默认，通常比 low 还慢）。

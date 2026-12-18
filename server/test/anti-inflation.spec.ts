@@ -186,4 +186,26 @@ describe('两阶段阅卷防放水机制 (PROMPT_VERSION 8)', () => {
     // 取 4 条：0 分桶第 3 条优先选长文本陷阱样卷（id 11），而不是短答（id 10）
     expect(pickGoldExamples(rows, 4).map((x) => x.recordId)).toEqual([11, 12, 13, 14]);
   });
+
+  it('单阶段模式（OCR_TWO_PASS=false, requireOcr=true）缺失 ocr_text 报错，空白 ocr_text 直接归零分低置信度', () => {
+    const task = { maxScore: 6, scoreStep: 1, rubricPoints: makeConfirmedRubric({ kind: 'sum' }) };
+    const noOcr = JSON.stringify({
+      points: [{ rubric: 'p1', quote: '任意编造原文', missing: '', level: 'full', delta: 2 }],
+      confidence: 0.95,
+      reasons: ['答对'],
+      comment: '好',
+    });
+    expect(() => parseVerdict(noOcr, task, 'qwen4-max', '', true)).toThrow('ocr_text');
+
+    const blank = parseVerdict(
+      JSON.stringify({ ocr_text: '（空白）', points: [], confidence: 0.9, reasons: [], comment: '空白' }),
+      task,
+      'qwen4-max',
+      '',
+      true,
+    );
+    expect(blank.score).toBe(0);
+    expect(blank.confidence).toBeLessThanOrEqual(0.3);
+    expect(blank.ocrText).toBe('（空白）');
+  });
 });

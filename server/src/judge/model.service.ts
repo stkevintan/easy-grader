@@ -1,5 +1,5 @@
 import { BadGatewayException, Inject, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
-import { APP_CONFIG, AppConfig, ModelConfig } from '../config';
+import { APP_CONFIG, AppConfig, ModelConfig, shouldDisableThinking } from '../config';
 import { ModelProfilesService } from './model-profiles.service';
 import type { GradingTask } from '../entities';
 import { TraceInput, TraceResponse, TraceService } from '../trace/trace.service';
@@ -101,6 +101,7 @@ export function parseVerdict(
   task: Pick<GradingTask, 'maxScore' | 'scoreStep'> & { rubricPoints?: GradingTask['rubricPoints'] },
   model: string,
   source = '',
+  requireOcr = false,
 ): ModelVerdict {
   const j = extractJson(text);
   const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN);
@@ -108,7 +109,26 @@ export function parseVerdict(
   const reasons = Array.isArray(j.reasons)
     ? j.reasons.filter((r): r is string => typeof r === 'string').map((r) => r.slice(0, 300)).slice(0, 10)
     : [];
-  const ocrText = str(j.ocr_text ?? j.ocrText, 4000);
+  const rawOcr = j.ocr_text ?? j.ocrText;
+  const hasOcrField = typeof rawOcr === 'string';
+  if (requireOcr && !source && !hasOcrField) {
+    throw new ModelOutputError('模型未返回 ocr_text 识别文本');
+  }
+  const ocrText = str(rawOcr, 4000);
+  // 单阶段（OCR_TWO_PASS=false）下，模型明确识别为空白卷时直接归零分、低置信度，不因缺少 points/score 抛 502
+  if (!source && hasOcrField && isBlankOcr(ocrText)) {
+    const rawConf = num(j.confidence);
+    const confidence = Number.isFinite(rawConf) ? Math.min(Math.max(rawConf, 0), 0.3) : 0.2;
+    return {
+      score: 0,
+      confidence,
+      reasons: reasons.length ? reasons : ['答卷空白或无法辨认'],
+      comment: str(j.comment, 300) || '答卷空白，建议人工复核',
+      ocrText: ocrText || '（空白）',
+      points: [],
+      model,
+    };
+  }
   const quoteSource = normalizeQuote(source || ocrText);
   const confirmedRubric =
     task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
@@ -672,7 +692,7 @@ export class ModelService implements OnModuleInit {
   ): Promise<{ verdict: ModelVerdict; response: TraceResponse }> {
     const { text, response } = await this.requestCompletion(m, imageDataUrl, prompt);
     try {
-      return { verdict: parseVerdict(text, task, response.model || m.name, source), response };
+      return { verdict: parseVerdict(text, task, response.model || m.name, source, !source), response };
     } catch (e) {
       if (e instanceof ModelOutputError) throw new ModelOutputError(e.message, response);
       throw e;
@@ -688,9 +708,7 @@ export class ModelService implements OnModuleInit {
   ): Promise<{ text: string; response: TraceResponse }> {
     const { baseUrl, apiKey, name, timeoutMs, temperature, maxTokens } = m;
     const reasoningEffort = reasoningOverride ?? m.reasoningEffort;
-    const disableThinking =
-      reasoningEffort === 'none' &&
-      (/dashscope|qianwen|aliyuncs/i.test(baseUrl) || /^qwen/i.test(name));
+    const disableThinking = shouldDisableThinking(baseUrl, name, reasoningEffort);
     let res: Response;
     try {
       res = await fetch(`${baseUrl}/chat/completions`, {
