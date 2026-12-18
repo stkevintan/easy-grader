@@ -23,8 +23,10 @@ export interface FlagDefinition {
 }
 
 export interface FlagValidateContext {
-  /** 服务端配置的模型方案名（含 default） */
-  modelProfiles: string[];
+  /** 服务端配置的全部模型标识（含 default） */
+  models: string[];
+  /** 已通过视觉探测、支持识图的模型标识 */
+  visionModels: string[];
 }
 
 export const VERSION_RE = /^\d+(\.\d+){0,3}$/;
@@ -71,15 +73,30 @@ export const FLAG_DEFINITIONS: FlagDefinition[] = [
     validate: (v) => (v === '' || (typeof v === 'string' && VERSION_RE.test(v)) ? null : '版本号格式应为 0.2.0，或留空'),
   },
   {
-    key: 'model_profile',
+    key: 'ocr_model',
     type: 'string',
     default: 'default',
-    description: '评分用哪套模型方案（MODEL_PROFILES 里定义，default 是 MODEL_* 环境变量）。用于模型和提示词的灰度',
+    description: '识图模型：用于答卷识图和题目图片识图（仅可选择支持视觉的模型），可按全局、组织或用户覆盖',
     owner: 'Kevin Tan',
     removeBy: 'permanent',
     client: false,
     validate: (v, ctx) =>
-      typeof v === 'string' && ctx.modelProfiles.includes(v) ? null : `可选：${ctx.modelProfiles.join(' / ')}`,
+      typeof v === 'string' && ctx.visionModels.includes(v)
+        ? null
+        : ctx.visionModels.length
+          ? `识图模型只能选择支持视觉的模型（可选：${ctx.visionModels.join(' / ')}）`
+          : '还没有通过视觉探测的模型，请先在「模型」页探测视觉能力',
+  },
+  {
+    key: 'scoring_model',
+    type: 'string',
+    default: 'default',
+    description: '评分模型：用于纯文本评分、细则优化、要点拆解与内容核查（支持任意模型），可按全局、组织或用户覆盖',
+    owner: 'Kevin Tan',
+    removeBy: 'permanent',
+    client: false,
+    validate: (v, ctx) =>
+      typeof v === 'string' && ctx.models.includes(v) ? null : `可选：${ctx.models.join(' / ')}`,
   },
 ];
 

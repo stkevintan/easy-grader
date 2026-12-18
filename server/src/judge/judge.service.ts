@@ -238,10 +238,13 @@ export class JudgeService {
     try {
       // 自动学习：把本题老师确认过的成绩作为评分示例，帮模型校准尺度
       const examples = await this.gold.forTask(userId, task.id, rec.id);
-      // 功能开关 model_profile 决定这个用户用哪套模型方案，记在评分记录上便于对比
-      const profile = await this.flags.get<string>('model_profile', userId);
-      rec.modelProfile = profile;
-      const v = await this.model.grade(task, image, sha256, rec.id, examples, profile, ocrKeywords);
+      // 功能开关 ocr_model / scoring_model 分别决定识图与评分所用的模型，记在评分记录上便于对比
+      const [ocrProfile, scoringProfile] = await Promise.all([
+        this.flags.get<string>('ocr_model', userId),
+        this.flags.get<string>('scoring_model', userId),
+      ]);
+      rec.modelProfile = (ocrProfile === scoringProfile ? scoringProfile : `${ocrProfile} → ${scoringProfile}`).slice(0, 64);
+      const v = await this.model.grade(task, image, sha256, rec.id, examples, { ocrProfile, scoringProfile }, ocrKeywords);
       Object.assign(rec, {
         status: 'done',
         aiScore: v.score,
@@ -349,8 +352,8 @@ export class JudgeService {
   /** 识图输入：提取题干/参考答案/评分细则图片文字（不扣阅卷次数） */
   async assistOcr(userId: number, image: string): Promise<{ text: string }> {
     this.decodeImage(image);
-    const profile = await this.flags.get<string>('model_profile', userId);
-    return this.model.ocrDocumentImage(image, profile);
+    const ocrProfile = await this.flags.get<string>('ocr_model', userId);
+    return this.model.ocrDocumentImage(image, ocrProfile);
   }
 
   /** AI 智能优化评分细则（不扣阅卷次数） */
@@ -365,8 +368,8 @@ export class JudgeService {
       rubric: string;
     },
   ): Promise<{ optimized: string }> {
-    const profile = await this.flags.get<string>('model_profile', userId);
-    return this.model.optimizeRubric(input, profile);
+    const scoringProfile = await this.flags.get<string>('scoring_model', userId);
+    return this.model.optimizeRubric(input, scoringProfile);
   }
 
   /** 提交前 AI 内容核查（不扣阅卷次数） */
@@ -374,8 +377,8 @@ export class JudgeService {
     userId: number,
     input: { subject: string; questionType?: string; fieldName: string; content: string },
   ): Promise<{ ok: boolean; reason: string; suggestion?: string }> {
-    const profile = await this.flags.get<string>('model_profile', userId);
-    return this.model.checkQuestionContent(input, profile);
+    const scoringProfile = await this.flags.get<string>('scoring_model', userId);
+    return this.model.checkQuestionContent(input, scoringProfile);
   }
 
   /** 个人用量：近 days 天每天的评分量、失败数，以及总体的平均偏差和自动提交比例 */
@@ -428,8 +431,8 @@ export class JudgeService {
     if (!hasAnyBasis) {
       throw new BadRequestException('请先填写题目、参考答案或评分标准后再生成得分要点');
     }
-    const profile = await this.flags.get<string>('model_profile', userId);
-    const generated = await this.model.draftRubricPoints(task, profile);
+    const scoringProfile = await this.flags.get<string>('scoring_model', userId);
+    const generated = await this.model.draftRubricPoints(task, scoringProfile);
     const nextVer = Math.max(task.rubricVersion ?? 0, task.rubricPoints?.version ?? 0) + 1;
     const draft: Rubric = {
       points: generated.points,
@@ -657,7 +660,7 @@ export class JudgeService {
     if (stats.total === 0) {
       throw new BadRequestException('该题还没有符合当前满分的已完成评分记录，请先批改后再生成考情分析报告');
     }
-    const profile = await this.flags.get<string>('model_profile', userId);
+    const profile = await this.flags.get<string>('scoring_model', userId);
     const report = await this.model.generateAnalyticsReport(
       {
         subject: task.subject,

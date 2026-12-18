@@ -12,7 +12,7 @@ import { buildOcrPrompt, buildPrompt, extractJson, isBlankOcr, ModelOutputError,
 import { VisionService } from '../src/judge/vision.service';
 import { pickGoldExamples } from '../src/judge/gold.service';
 import { hostMatches, normalizeHostPattern } from '../src/adapters/adapter-config';
-import { parseModelProfiles, resolveOcrModelConfig, hasSeparateOcrModel } from '../src/config';
+import { parseModelProfiles } from '../src/config';
 import { compareVersions } from '../src/flags/flag-definitions';
 import { rolloutBucket } from '../src/flags/flag.service';
 
@@ -25,7 +25,7 @@ function fakePng(seed: string): string {
 
 const ADMIN = { username: 'admin', password: 'admin-password-1' };
 /** 视觉探测时实际拿到的模型配置（用于断言探测和评分配置一致） */
-const visionProbes: { name: string; ocr?: string }[] = [];
+const visionProbes: { name: string; reasoningEffort?: string }[] = [];
 
 describe('Easy Grader server (e2e)', () => {
   let app: INestApplication;
@@ -50,8 +50,8 @@ describe('Easy Grader server (e2e)', () => {
       // 视觉探测在测试里不真的打网络：名字里带 no-vision 的模型当作不支持读图
       .overrideProvider(VisionService)
       .useValue({
-        probe: async (m: { name: string; ocrReasoningEffort?: string }) => {
-          visionProbes.push({ name: m.name, ocr: m.ocrReasoningEffort });
+        probe: async (m: { name: string; reasoningEffort?: string }) => {
+          visionProbes.push({ name: m.name, reasoningEffort: m.reasoningEffort });
           return m.name === 'no-vision'
             ? { ok: false, error: 'image_url is not supported', latencyMs: 1 }
             : { ok: true, error: '', latencyMs: 1 };
@@ -70,32 +70,11 @@ describe('Easy Grader server (e2e)', () => {
 
   const auth = (t: string) => ({ authorization: `Bearer ${t}` });
 
-  it('OCR 思考强度：不设就留给方案继承，设了就用它', () => {
-    expect(loadConfig({}).model.ocrReasoningEffort).toBeUndefined();
-    expect(loadConfig({ MODEL_OCR_REASONING_EFFORT: 'none' }).model.ocrReasoningEffort).toBe('none');
+  it('思考强度配置：支持 none~high，off 表示不传', () => {
+    expect(loadConfig({}).model.reasoningEffort).toBe('low');
+    expect(loadConfig({ MODEL_REASONING_EFFORT: 'none' }).model.reasoningEffort).toBe('none');
     // off 表示不传该参数
-    expect(loadConfig({ MODEL_OCR_REASONING_EFFORT: 'off' }).model.ocrReasoningEffort).toBe('');
-  });
-
-  it('独立识图模型配置：默认沿用主模型，显式设置则覆盖', () => {
-    const base = loadConfig({ MODEL_NAME: 'deepseek-chat', MODEL_BASE_URL: 'https://api.deepseek.com/v1/', MODEL_API_KEY: 'sk-main' }).model;
-    expect(hasSeparateOcrModel(base)).toBe(false);
-    expect(resolveOcrModelConfig(base)).toMatchObject({ name: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-main' });
-
-    const split = loadConfig({
-      MODEL_NAME: 'deepseek-chat',
-      MODEL_BASE_URL: 'https://api.deepseek.com/v1',
-      MODEL_API_KEY: 'sk-main',
-      MODEL_OCR_MODEL: 'qwen-vl-max',
-      MODEL_OCR_BASE_URL: 'https://dashscope.aliyuncs.com/compatible-mode/v1/',
-      MODEL_OCR_API_KEY: 'sk-ocr',
-    }).model;
-    expect(hasSeparateOcrModel(split)).toBe(true);
-    expect(resolveOcrModelConfig(split)).toMatchObject({
-      name: 'qwen-vl-max',
-      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      apiKey: 'sk-ocr',
-    });
+    expect(loadConfig({ MODEL_REASONING_EFFORT: 'off' }).model.reasoningEffort).toBe('');
   });
 
   it('health 不需要登录', async () => {
@@ -147,26 +126,30 @@ describe('Easy Grader server (e2e)', () => {
     await http.get('/api/admin/users').set(auth(userToken)).expect(403);
   });
 
-  it('管理端能看到当前模型方案，但不返回密钥内容', async () => {
+  it('管理端能看到模型池，但不返回密钥内容', async () => {
     const r = await http.get('/api/admin/model').set(auth(adminToken)).expect(200);
     const def = r.body.profiles.find((p: { name: string }) => p.name === 'default');
     // 测试环境没配 MODEL_API_KEY：应当明确报出来，而不是假装可用
     expect(def).toMatchObject({ apiKeyConfigured: false, ready: false });
-    expect(def.params).toMatchObject({ sampleCount: 1, scoreWithImage: true });
+    expect(def.params).toMatchObject({ sampleCount: 1 });
     expect(Array.isArray(r.body.usage)).toBe(true);
     expect(JSON.stringify(r.body)).not.toMatch(/apiKey"?\s*:\s*"/);
     await http.get('/api/admin/model').set(auth(userToken)).expect(403);
   });
 
-  it('模型方案保存前必须通过视觉探测，通过后立刻生效', async () => {
-    // 读不了图的模型直接拒绝
-    await http
-      .put('/api/admin/model/bad')
+  it('模型池保存时自动探测视觉能力：纯文本模型可保存但仅可用于评分，识图模型仅限支持视觉的模型', async () => {
+    // 纯文本模型（no-vision）允许保存用于评分，但 vision.ok 记为 false
+    const textOnly = await http
+      .put('/api/admin/model/text-only')
       .set(auth(adminToken))
       .send({ model: 'no-vision', baseUrl: 'https://example.com/v1', apiKey: 'sk-test-key' })
-      .expect(400);
+      .expect(200);
+    expect(textOnly.body.profiles.find((p: { name: string }) => p.name === 'text-only')).toMatchObject({
+      model: 'no-vision',
+      vision: { ok: false, error: 'image_url is not supported' },
+    });
 
-    // 能读图的方案可以保存，并出现在列表里
+    // 支持视觉的模型可以保存，vision.ok 为 true
     await http
       .put('/api/admin/model/default')
       .set(auth(adminToken))
@@ -178,13 +161,22 @@ describe('Easy Grader server (e2e)', () => {
     const saved = await http
       .put('/api/admin/model/fast')
       .set(auth(adminToken))
-      .send({ model: 'ui-model-fast', baseUrl: 'https://example.com/v1', apiKey: 'sk-test-key', sampleCount: 3, ocrReasoningEffort: 'none' })
+      .send({ model: 'ui-model-fast', baseUrl: 'https://example.com/v1', apiKey: 'sk-test-key', sampleCount: 3, reasoningEffort: 'none' })
       .expect(200);
-    expect(saved.body.profiles.map((p: { name: string }) => p.name)).toEqual(expect.arrayContaining(['default', 'fast']));
+    expect(saved.body.profiles.map((p: { name: string }) => p.name)).toEqual(expect.arrayContaining(['default', 'fast', 'text-only']));
     const fast = saved.body.profiles.find((p: { name: string }) => p.name === 'fast');
     expect(fast).toMatchObject({ model: 'ui-model-fast', vision: { ok: true } });
     expect(fast.params.sampleCount).toBe(3);
-    expect(fast.params.ocrReasoningEffort).toBe('none');
+    expect(fast.params.reasoningEffort).toBe('none');
+
+    // ocr_model 只能选支持视觉的模型（fast/default），选纯文本模型 text-only 会被拒；scoring_model 可选纯文本模型
+    await http.put('/api/admin/flags/ocr_model').set(auth(adminToken)).send({ scope: 'global', value: 'text-only' }).expect(400);
+    await http.put('/api/admin/flags/ocr_model').set(auth(adminToken)).send({ scope: 'global', value: 'fast' }).expect(200);
+    await http.put('/api/admin/flags/scoring_model').set(auth(adminToken)).send({ scope: 'global', value: 'text-only' }).expect(200);
+    const flagsRes = await http.get('/api/admin/flags').set(auth(adminToken)).expect(200);
+    expect(flagsRes.body.visionModels).toEqual(expect.arrayContaining(['default', 'fast']));
+    expect(flagsRes.body.visionModels).not.toContain('text-only');
+    expect(flagsRes.body.models).toEqual(expect.arrayContaining(['default', 'fast', 'text-only']));
 
     // 只改一个字段，其余保留
     await http.put('/api/admin/model/default').set(auth(adminToken)).send({ model: 'ui-model-2' }).expect(200);
@@ -206,10 +198,10 @@ describe('Easy Grader server (e2e)', () => {
       .expect(200);
     const slashFast = slash.body.profiles.find((p: { name: string }) => p.name === 'fast');
     expect(slashFast.baseUrl).toBe('https://example.com/v1');
-    // 没有单独设转录强度时，继承这个方案实际的打分强度（探测时也必须是 none，不能还是旧的继承值）
-    expect(slashFast.params.ocrReasoningEffort).toBe('none');
-    expect(visionProbes.at(-1)).toMatchObject({ name: 'ui-model-fast', ocr: 'none' });
-    // 恢复一个非默认方案：model/baseUrl 是非空列，不能因为写 null 而 500
+    expect(slashFast.params.reasoningEffort).toBe('none');
+    expect(visionProbes.at(-1)).toMatchObject({ name: 'ui-model-fast', reasoningEffort: 'none' });
+
+    // 恢复一个非默认模型：model/baseUrl 是非空列，不能因为写 null 而 500
     const resetFast = await http.post('/api/admin/model/fast/reset').set(auth(adminToken)).expect(201);
     expect(resetFast.body.profiles.find((p: { name: string }) => p.name === 'fast')).toMatchObject({
       model: '',
@@ -219,61 +211,9 @@ describe('Easy Grader server (e2e)', () => {
     });
 
     await http.delete('/api/admin/model/fast').set(auth(adminToken)).expect(200);
-
-    // 独立识图模型：主模型为纯文本（no-vision），开启 scoreWithImage 时被拒，关闭 scoreWithImage 且识图模型可读图时允许保存
-    await http
-      .put('/api/admin/model/split')
-      .set(auth(adminToken))
-      .send({
-        model: 'no-vision',
-        baseUrl: 'https://example.com/v1',
-        apiKey: 'sk-main',
-        ocrModel: 'qwen-vl-max',
-        ocrBaseUrl: 'https://ocr.example.com/v1/',
-        ocrApiKey: 'sk-ocr',
-        scoreWithImage: true,
-      })
-      .expect(400);
-
-    const splitSaved = await http
-      .put('/api/admin/model/split')
-      .set(auth(adminToken))
-      .send({
-        model: 'no-vision',
-        baseUrl: 'https://example.com/v1',
-        apiKey: 'sk-main',
-        ocrModel: 'qwen-vl-max',
-        ocrBaseUrl: 'https://ocr.example.com/v1/',
-        ocrApiKey: 'sk-ocr',
-        scoreWithImage: false,
-      })
-      .expect(200);
-    const split = splitSaved.body.profiles.find((p: { name: string }) => p.name === 'split');
-    expect(split).toMatchObject({
-      model: 'no-vision',
-      ocrModel: 'qwen-vl-max',
-      ocrBaseUrl: 'https://ocr.example.com/v1',
-      ocrApiKeyConfigured: true,
-      vision: { ok: true },
-    });
-    expect(split.ocrApiKey).toBeUndefined();
-    expect(visionProbes.at(-1)).toMatchObject({ name: 'qwen-vl-max' });
-
-    // 非法识图地址被拒；清空 ocrApiKey 后 ocrApiKeyConfigured 变 false
-    await http.put('/api/admin/model/split').set(auth(adminToken)).send({ ocrBaseUrl: 'bad-url' }).expect(400);
-    const clearedOcrKey = await http.put('/api/admin/model/split').set(auth(adminToken)).send({ ocrApiKey: '' }).expect(200);
-    expect(clearedOcrKey.body.profiles.find((p: { name: string }) => p.name === 'split').ocrApiKeyConfigured).toBe(false);
-    await http.delete('/api/admin/model/split').set(auth(adminToken)).expect(200);
-
-    // 探测失败的保存不能改掉线上正在用的配置（缓存里不能先被清空）
-    await http
-      .put('/api/admin/model/default')
-      .set(auth(adminToken))
-      .send({ model: 'no-vision', apiKey: '' })
-      .expect(400);
-    const afterFail = await http.get('/api/admin/model').set(auth(adminToken)).expect(200);
-    const defAfterFail = afterFail.body.profiles.find((p: { name: string }) => p.name === 'default');
-    expect(defAfterFail).toMatchObject({ model: 'ui-model-2', apiKeyConfigured: true });
+    await http.delete('/api/admin/model/text-only').set(auth(adminToken)).expect(200);
+    await http.delete('/api/admin/flags/ocr_model').query({ scope: 'global' }).set(auth(adminToken)).expect(200);
+    await http.delete('/api/admin/flags/scoring_model').query({ scope: 'global' }).set(auth(adminToken)).expect(200);
 
     await http.post('/api/admin/model/default/reset').set(auth(adminToken)).expect(201);
     h = await http.get('/api/health').expect(200);
@@ -730,15 +670,14 @@ describe('OpenAI 兼容模型接入', () => {
       GOLD_ENABLED: 'true',
       GOLD_MAX_EXAMPLES: '4',
       MODEL_SAMPLE_COUNT: '3',
-      SCORE_WITH_IMAGE: 'false',
       MODEL_PROFILES: JSON.stringify({ cheap: { name: 'qwen-vl-cheap', sampleCount: 1 } }),
     } as NodeJS.ProcessEnv);
     const mod = await Test.createTestingModule({ imports: [AppModule.forRoot(cfg)] })
       // 视觉探测在测试里不真的打网络：名字里带 no-vision 的模型当作不支持读图
       .overrideProvider(VisionService)
       .useValue({
-        probe: async (m: { name: string; ocrReasoningEffort?: string }) => {
-          visionProbes.push({ name: m.name, ocr: m.ocrReasoningEffort });
+        probe: async (m: { name: string; reasoningEffort?: string }) => {
+          visionProbes.push({ name: m.name, reasoningEffort: m.reasoningEffort });
           return m.name === 'no-vision'
             ? { ok: false, error: 'image_url is not supported', latencyMs: 1 }
             : { ok: true, error: '', latencyMs: 1 };
@@ -939,7 +878,7 @@ describe('OpenAI 兼容模型接入', () => {
     expect(cheap).toMatchObject({ envBacked: true, vision: { ok: true } });
   });
 
-  it('功能开关 model_profile：按用户切换模型方案，评分记录记下方案名', async () => {
+  it('功能开关 ocr_model 与 scoring_model：按用户分别指定识图和评分模型，评分阶段纯文本不发图', async () => {
     const http = request(app.getHttpServer());
     const admin = await http.post('/api/auth/login').send(ADMIN).expect(200);
     const ah = { authorization: `Bearer ${admin.body.token}` };
@@ -953,25 +892,52 @@ describe('OpenAI 兼容模型接入', () => {
       .send({ platformHost: 'profile.example', exam: { exam: '月考', subject: '语文', q_index: '3' }, question: { type: '其他', content: { score: 6 } } })
       .expect(200);
 
-    // 不存在的方案被拒；cheap 在 MODEL_PROFILES 里
-    await http.put('/api/admin/flags/model_profile').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'nope' }).expect(400);
-    await http.put('/api/admin/flags/model_profile').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'cheap' }).expect(200);
+    // 不存在的模型被拒；cheap 已通过视觉探测可选作 ocr_model，也可选作 scoring_model
+    await http.put('/api/admin/flags/ocr_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'nope' }).expect(400);
+    await http.put('/api/admin/flags/scoring_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'nope' }).expect(400);
+    await http.put('/api/admin/flags/ocr_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'cheap' }).expect(200);
+    await http.put('/api/admin/flags/scoring_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'cheap' }).expect(200);
 
     ocrReply = '作者思念外婆';
     reply = '{"score": 3, "confidence": 0.8, "reasons": [], "comment": ""}';
     const before = seen.length;
     await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('profile') }).expect(200);
     const calls = seen.slice(before);
-    // 方案里 sampleCount=1：一次转录 + 一次评分，都用方案里的模型名
+    // sampleCount=1：一次识图（带图）+ 一次评分（纯文本字符串，不发图）
     expect(calls).toHaveLength(2);
     expect(calls.every((c) => c.body.model === 'qwen-vl-cheap')).toBe(true);
+    expect(Array.isArray(calls[0].body.messages[0].content)).toBe(true);
+    expect(typeof calls[1].body.messages[0].content).toBe('string');
     const recs = await http.get('/api/admin/records').set(ah).query({ q: 'profile_user' }).expect(200);
     expect(recs.body.items[0]).toMatchObject({ modelProfile: 'cheap', model: 'qwen-vl-test' });
+
+    // 识图用支持视觉的 cheap，评分用纯文本模型 text-scorer：第一阶段打 qwen-vl-cheap（带图），第二阶段打 no-vision（纯字符串）
+    const fakePort = (fake.address() as import('node:net').AddressInfo).port;
+    await http
+      .put('/api/admin/model/text-scorer')
+      .set(ah)
+      .send({ model: 'no-vision', baseUrl: `http://127.0.0.1:${fakePort}/v1`, apiKey: 'sk-text', sampleCount: 1 })
+      .expect(200);
+    await http.put('/api/admin/flags/ocr_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'text-scorer' }).expect(400);
+    await http.put('/api/admin/flags/scoring_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'text-scorer' }).expect(200);
+    const beforeSplit = seen.length;
+    await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('profile-split') }).expect(200);
+    const splitCalls = seen.slice(beforeSplit);
+    expect(splitCalls).toHaveLength(2);
+    expect(splitCalls[0].body.model).toBe('qwen-vl-cheap');
+    expect(Array.isArray(splitCalls[0].body.messages[0].content)).toBe(true);
+    expect(splitCalls[1].body.model).toBe('no-vision');
+    expect(typeof splitCalls[1].body.messages[0].content).toBe('string');
+    const splitRecs = await http.get('/api/admin/records').set(ah).query({ q: 'profile_user' }).expect(200);
+    expect(splitRecs.body.items[0]).toMatchObject({ modelProfile: 'cheap → text-scorer' });
+
     const ev = await http.get(`/api/admin/flags/evaluate/${reg.body.user.id}`).set(ah).expect(200);
-    expect(ev.body.model_profile).toEqual({ value: 'cheap', source: 'user', targetId: reg.body.user.id });
-    // model_profile 只在服务端用，不下发给扩展
+    expect(ev.body.ocr_model).toEqual({ value: 'cheap', source: 'user', targetId: reg.body.user.id });
+    expect(ev.body.scoring_model).toEqual({ value: 'text-scorer', source: 'user', targetId: reg.body.user.id });
+    // ocr_model / scoring_model 只在服务端用，不下发给扩展
     const mine = await http.get('/api/flags').set(h).expect(200);
-    expect(mine.body.flags).not.toHaveProperty('model_profile');
+    expect(mine.body.flags).not.toHaveProperty('ocr_model');
+    expect(mine.body.flags).not.toHaveProperty('scoring_model');
   });
 });
 
@@ -989,8 +955,8 @@ describe('功能开关', () => {
       // 视觉探测在测试里不真的打网络：名字里带 no-vision 的模型当作不支持读图
       .overrideProvider(VisionService)
       .useValue({
-        probe: async (m: { name: string; ocrReasoningEffort?: string }) => {
-          visionProbes.push({ name: m.name, ocr: m.ocrReasoningEffort });
+        probe: async (m: { name: string; reasoningEffort?: string }) => {
+          visionProbes.push({ name: m.name, reasoningEffort: m.reasoningEffort });
           return m.name === 'no-vision'
             ? { ok: false, error: 'image_url is not supported', latencyMs: 1 }
             : { ok: true, error: '', latencyMs: 1 };
@@ -1116,8 +1082,8 @@ describe('限流', () => {
       // 视觉探测在测试里不真的打网络：名字里带 no-vision 的模型当作不支持读图
       .overrideProvider(VisionService)
       .useValue({
-        probe: async (m: { name: string; ocrReasoningEffort?: string }) => {
-          visionProbes.push({ name: m.name, ocr: m.ocrReasoningEffort });
+        probe: async (m: { name: string; reasoningEffort?: string }) => {
+          visionProbes.push({ name: m.name, reasoningEffort: m.reasoningEffort });
           return m.name === 'no-vision'
             ? { ok: false, error: 'image_url is not supported', latencyMs: 1 }
             : { ok: true, error: '', latencyMs: 1 };
@@ -1279,12 +1245,10 @@ describe('纯函数', () => {
     expect(parseVerdict(four, { maxScore: 6, scoreStep: 1 }, 'm', '①强化关键核心技术攻关，实现自主可控').score).toBe(6);
   });
 
-  it('采样配置夹取；SCORE_WITH_IMAGE 可关闭', () => {
+  it('采样配置夹取', () => {
     const base = { DB_PATH: ':memory:' } as NodeJS.ProcessEnv;
     expect(loadConfig({ ...base, MODEL_SAMPLE_COUNT: '9' }).model.sampleCount).toBe(5);
     expect(loadConfig({ ...base, MODEL_SAMPLE_COUNT: '0' }).model.sampleCount).toBe(1);
-    expect(loadConfig({ ...base, SCORE_WITH_IMAGE: 'false' }).model.scoreWithImage).toBe(false);
-    expect(loadConfig(base).model.scoreWithImage).toBe(true);
   });
 
   it('host 匹配', () => {
@@ -1294,12 +1258,11 @@ describe('纯函数', () => {
     expect(hostMatches('localhost:3000', 'localhost')).toBe(true);
   });
 
-  it('MODEL_PROFILES 支持 ocrReasoningEffort，非法值报错', () => {
-    const p = parseModelProfiles('{"fast":{"name":"qwen-vl-max","ocrReasoningEffort":"none"}}');
-    expect(p.fast).toMatchObject({ name: 'qwen-vl-max', ocrReasoningEffort: 'none' });
-    // off / default / disabled 表示不传该参数，解析时归一化成空字符串
-    expect(parseModelProfiles('{"fast":{"ocrReasoningEffort":"off"}}').fast.ocrReasoningEffort).toBe('');
-    expect(() => parseModelProfiles('{"fast":{"ocrReasoningEffort":"bogus"}}')).toThrow(/ocrReasoningEffort/);
+  it('MODEL_PROFILES 兼容忽略已退役字段，非法 reasoningEffort 报错', () => {
+    const p = parseModelProfiles('{"fast":{"name":"qwen-vl-max","reasoningEffort":"none","ocrReasoningEffort":"none","scoreWithImage":false}}');
+    expect(p.fast).toMatchObject({ name: 'qwen-vl-max', reasoningEffort: 'none' });
+    expect(parseModelProfiles('{"fast":{"reasoningEffort":"off"}}').fast.reasoningEffort).toBe('');
+    expect(() => parseModelProfiles('{"fast":{"reasoningEffort":"bogus"}}')).toThrow(/reasoningEffort/);
   });
 
   it('MODEL_PROFILES 解析与校验', () => {
@@ -1308,7 +1271,7 @@ describe('纯函数', () => {
       fast: { name: 'm', baseUrl: 'http://x/v1', reasoningEffort: '', sampleCount: 5 },
     });
     expect(() => parseModelProfiles('{')).toThrow('JSON');
-    expect(() => parseModelProfiles('{"default": {}}')).toThrow('方案名');
+    expect(() => parseModelProfiles('{"default": {}}')).toThrow('模型标识');
     expect(() => parseModelProfiles('{"a": {"maxRetries": 3}}')).toThrow('不支持字段');
     expect(() => parseModelProfiles('{"a": {"temperature": "0.1"}}')).toThrow('应为 number');
     expect(() => parseModelProfiles('{"a": {"apiKey": ""}}')).toThrow('不能为空');

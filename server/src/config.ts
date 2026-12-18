@@ -22,29 +22,19 @@ export interface AppConfig {
     maxTokens: number;
     /** 推理模型的思考强度；空字符串表示不传，由服务商默认 */
     reasoningEffort: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
-    /** 转录阶段的思考强度；未单独设置时为 undefined，由当前方案的 reasoningEffort 继承 */
-    ocrReasoningEffort?: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
-    /** 独立的识图/转录模型名；为空则沿用主模型 name */
-    ocrModel?: string;
-    /** 独立的识图/转录接口地址；为空则沿用主模型 baseUrl */
-    ocrBaseUrl?: string;
-    /** 独立的识图/转录 API Key；为空则沿用主模型 apiKey */
-    ocrApiKey?: string;
     /** 上游 5xx / 429 / 网络错误 / 超时时的重试次数（不含首次请求） */
     maxRetries: number;
     /** 首次重试的等待毫秒数，之后每次翻倍 */
     retryDelayMs: number;
-    /** 评分阶段是否把答卷图片一起发给模型；设为 false 只用转录文字，杜绝重新读图编造 */
-    scoreWithImage: boolean;
     /** 评分阶段并行采样次数，取中位数；1 表示只调用一次 */
     sampleCount: number;
   };
   /**
-   * 额外的模型方案（MODEL_PROFILES，JSON）：名字 → 覆盖 model 里的字段。
-   * 功能开关 model_profile 决定每个用户用哪套；default 就是上面的 model。
+   * 额外的模型配置（MODEL_PROFILES，JSON）：名字 → 覆盖 model 里的字段。
+   * 功能开关 ocr_model / scoring_model 分别决定每个用户或组织识图、评分用哪个模型；default 就是上面的 model。
    */
   modelProfiles: Record<string, Partial<ModelConfig>>;
-  /** 两阶段评分：先只转录答卷文字，再拿这份文字 + 评分标准打分 */
+  /** 两阶段评分：先识图提取答卷文字，再拿这份文字 + 评分标准纯文本评分 */
   ocr: {
     twoPass: boolean;
   };
@@ -73,43 +63,28 @@ export interface AppConfig {
 
 export type ModelConfig = AppConfig['model'];
 
-/** 解析识图/转录阶段实际生效的模型配置：ocrModel / ocrBaseUrl / ocrApiKey 为空时沿用主模型 */
-export function resolveOcrModelConfig(m: ModelConfig): ModelConfig {
-  const ocrModel = (m.ocrModel || '').trim();
-  const ocrBaseUrl = (m.ocrBaseUrl || '').trim().replace(/\/+$/, '');
-  const ocrApiKey = (m.ocrApiKey || '').trim();
-  return {
-    ...m,
-    name: ocrModel || m.name,
-    baseUrl: ocrBaseUrl || m.baseUrl,
-    apiKey: ocrApiKey || m.apiKey,
-  };
-}
-
-/** 当前方案的识图模型是否与主模型不同 */
-export function hasSeparateOcrModel(m: ModelConfig): boolean {
-  const ocr = resolveOcrModelConfig(m);
-  return ocr.name !== m.name || ocr.baseUrl !== m.baseUrl || ocr.apiKey !== m.apiKey;
-}
-
-/** 方案里可以覆盖的字段及类型；重试相关保持全局一致 */
-const PROFILE_KEYS: Record<string, 'string' | 'number' | 'boolean'> = {
+/** 模型里可以覆盖的字段及类型；重试相关保持全局一致 */
+const PROFILE_KEYS: Record<string, 'string' | 'number'> = {
   baseUrl: 'string',
   apiKey: 'string',
   name: 'string',
-  ocrModel: 'string',
-  ocrBaseUrl: 'string',
-  ocrApiKey: 'string',
   timeoutMs: 'number',
   temperature: 'number',
   maxTokens: 'number',
   reasoningEffort: 'string',
-  ocrReasoningEffort: 'string',
-  scoreWithImage: 'boolean',
   sampleCount: 'number',
 };
 
-/** 解析 MODEL_PROFILES：{"qwen-max": {"name": "qwen-vl-max"}, ...}；格式不对直接报错，避免静默回退 */
+/** 已废弃字段：旧部署的 MODEL_PROFILES 可能仍包含这些键，启动时静默忽略以保持兼容 */
+const DEPRECATED_PROFILE_KEYS = new Set([
+  'scoreWithImage',
+  'ocrModel',
+  'ocrBaseUrl',
+  'ocrApiKey',
+  'ocrReasoningEffort',
+]);
+
+/** 解析 MODEL_PROFILES：{"qwen-vl-ocr": {"name": "qwen-vl-ocr"}, ...}；格式不对直接报错，避免静默回退 */
 export function parseModelProfiles(raw: string | undefined): Record<string, Partial<ModelConfig>> {
   if (!raw || !raw.trim()) return {};
   let data: unknown;
@@ -121,14 +96,15 @@ export function parseModelProfiles(raw: string | undefined): Record<string, Part
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('MODEL_PROFILES 必须是 {名字: {...}} 形式的对象');
   const out: Record<string, Partial<ModelConfig>> = {};
   for (const [name, v] of Object.entries(data as Record<string, unknown>)) {
-    if (!/^[\w.-]{1,40}$/.test(name) || name === 'default') throw new Error(`MODEL_PROFILES 的方案名不合法：${name}`);
+    if (!/^[\w.-]{1,40}$/.test(name) || name === 'default') throw new Error(`MODEL_PROFILES 的模型标识不合法：${name}`);
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`MODEL_PROFILES.${name} 必须是对象`);
     const p: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (DEPRECATED_PROFILE_KEYS.has(k)) continue;
       const want = Object.hasOwn(PROFILE_KEYS, k) ? PROFILE_KEYS[k] : undefined;
       if (!want) throw new Error(`MODEL_PROFILES.${name} 不支持字段 ${k}`);
       if (typeof x !== want || (want === 'number' && !Number.isFinite(x))) throw new Error(`MODEL_PROFILES.${name}.${k} 应为 ${want}`);
-      if (k === 'reasoningEffort' || k === 'ocrReasoningEffort') {
+      if (k === 'reasoningEffort') {
         const ok = ['', 'none', 'minimal', 'low', 'medium', 'high', 'off', 'default', 'disabled'].includes(x as string);
         if (!ok) throw new Error(`MODEL_PROFILES.${name}.${k} 只能是 none/minimal/low/medium/high/off`);
       }
@@ -139,13 +115,11 @@ export function parseModelProfiles(raw: string | undefined): Record<string, Part
       if ((k === 'maxTokens' || k === 'sampleCount') && !(Number.isInteger(x) && (x as number) >= 1)) throw new Error(`MODEL_PROFILES.${name}.${k} 应为正整数`);
       const normalizeEffort = (v: string) => (v.trim() === '' ? '' : resolveReasoningEffort(v));
       p[k] =
-        (k === 'baseUrl' || k === 'ocrBaseUrl') && typeof x === 'string'
+        k === 'baseUrl' && typeof x === 'string'
           ? x.trim().replace(/\/+$/, '')
-          : (k === 'ocrModel' || k === 'ocrApiKey') && typeof x === 'string'
-            ? x.trim()
-            : k === 'reasoningEffort' || k === 'ocrReasoningEffort'
-              ? normalizeEffort(String(x))
-              : x;
+          : k === 'reasoningEffort'
+            ? normalizeEffort(String(x))
+            : x;
     }
     if (typeof p.sampleCount === 'number') p.sampleCount = Math.min(5, p.sampleCount);
     if (typeof p.maxTokens === 'number') p.maxTokens = Math.max(256, p.maxTokens);
@@ -209,14 +183,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       // 默认 low：明显更快，实测评分结论不变。
       // 设为 none / off / disabled 可完全不传 reasoning_effort（模型不认识该参数时用）。
       reasoningEffort: resolveReasoningEffort(env.MODEL_REASONING_EFFORT),
-      // 转录只是照着图抄字，思考纯属浪费；默认跟打分一致，需要时用 MODEL_OCR_REASONING_EFFORT 单独调
-      ...(env.MODEL_OCR_REASONING_EFFORT ? { ocrReasoningEffort: resolveReasoningEffort(env.MODEL_OCR_REASONING_EFFORT) } : {}),
-      ocrModel: (env.MODEL_OCR_MODEL || '').trim(),
-      ocrBaseUrl: (env.MODEL_OCR_BASE_URL || '').trim().replace(/\/+$/, ''),
-      ocrApiKey: (env.MODEL_OCR_API_KEY || '').trim(),
       maxRetries: Math.min(5, Math.max(0, Math.floor(num(env.MODEL_MAX_RETRIES, 2)))),
       retryDelayMs: Math.max(0, num(env.MODEL_RETRY_DELAY_MS, 800)),
-      scoreWithImage: bool(env.SCORE_WITH_IMAGE, true),
       sampleCount: Math.min(5, Math.max(1, Math.floor(num(env.MODEL_SAMPLE_COUNT, 1)))),
     },
     modelProfiles: parseModelProfiles(env.MODEL_PROFILES),
