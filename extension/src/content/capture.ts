@@ -95,8 +95,8 @@ async function readOne(el: HTMLElement, type: PicConfig['type']): Promise<string
     try {
       return canvas.toDataURL('image/png');
     } catch {
-      // 画布被跨域图片污染：用 insert.js 记录的原图地址，否则退回截图
-      return src ? fromUrl(src) : fromRegion(canvas);
+      // 画布被跨域图片污染且原图下载已失败（或无原图地址）：直接退回可见区截图
+      return fromRegion(canvas);
     }
   }
   const img = el instanceof HTMLImageElement ? el : el.querySelector('img');

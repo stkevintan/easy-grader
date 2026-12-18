@@ -8,6 +8,7 @@
 import type { BgRequest, BgResponse, ClientFlags, FlagsResult, PublicUser, Settings } from './shared/protocol';
 import { DEFAULT_SETTINGS, SAFE_FLAGS, safeConsolePath } from './shared/protocol';
 import { validateAdapterConfig } from './shared/adapter-config';
+import { resolveImageMime } from './shared/image-mime';
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -122,11 +123,10 @@ async function fetchFlags(): Promise<FlagsResult> {
 
 const qs = (o: Record<string, string>) => new URLSearchParams(o).toString();
 
-async function blobToDataUrl(blob: Blob): Promise<string> {
-  const buf = new Uint8Array(await blob.arrayBuffer());
+function bytesToDataUrl(buf: Uint8Array, mime: string): string {
   let bin = '';
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-  return `data:${blob.type || 'image/png'};base64,${btoa(bin)}`;
+  return `data:${mime};base64,${btoa(bin)}`;
 }
 
 /**
@@ -142,11 +142,13 @@ async function fetchImage(url: string, tabUrl: string | undefined): Promise<stri
     signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) throw new Error(`下载答卷图片失败（HTTP ${res.status}）`);
-  const type = res.headers.get('content-type') || '';
-  if (!type.startsWith('image/')) throw new Error('目标不是图片');
-  const blob = await res.blob();
-  if (blob.size > MAX_IMAGE_BYTES) throw new Error('答卷图片过大');
-  return blobToDataUrl(blob);
+  const contentLength = Number(res.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) throw new Error('答卷图片过大');
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.byteLength > MAX_IMAGE_BYTES) throw new Error('答卷图片过大');
+  const mime = resolveImageMime(res.headers.get('content-type'), buf);
+  if (!mime) throw new Error('目标不是图片');
+  return bytesToDataUrl(buf, mime);
 }
 
 // ---------- 站点启用：动态注册内容脚本 ----------
