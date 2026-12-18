@@ -49,6 +49,29 @@ describe('buildOcrPrompt 关键词与题目背景增强', () => {
     expect(prompt).not.toContain('评分标准');
   });
 
+  it('当 majorInput.key 指向 title / resource / target 时跳过该字段，防止评分细则泄漏到识图阶段', () => {
+    for (const majorKey of ['title', 'resource', 'target'] as const) {
+      const task = {
+        subject: '语文',
+        questionText: majorKey === 'title' ? 'SECRET_RUBRIC_VIA_MAJOR' : '正常题干',
+        question: {
+          content: {
+            resource: majorKey === 'resource' ? 'SECRET_RUBRIC_VIA_MAJOR' : '正常材料',
+            title: majorKey === 'title' ? 'SECRET_RUBRIC_VIA_MAJOR' : '正常题干',
+            target: majorKey === 'target' ? 'SECRET_RUBRIC_VIA_MAJOR' : '正常目标',
+          },
+        },
+        majorInput: { key: majorKey, content: 'SECRET_RUBRIC_VIA_MAJOR' },
+      } as unknown as Parameters<typeof extractOcrContext>[0];
+
+      const prompt = buildOcrPrompt(undefined, extractOcrContext(task));
+      expect(prompt).not.toContain('SECRET_RUBRIC_VIA_MAJOR');
+      if (majorKey !== 'resource') expect(prompt).toContain('正常材料');
+      if (majorKey !== 'title') expect(prompt).toContain('正常题干');
+      if (majorKey !== 'target') expect(prompt).toContain('正常目标');
+    }
+  });
+
   it('过长材料与题目会被截断以防识图提示词膨胀', () => {
     const longResource = '材'.repeat(2000);
     const longTitle = '题'.repeat(1000);

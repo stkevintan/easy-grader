@@ -264,11 +264,13 @@ const OCR_TITLE_MAX_CHARS = 600;
 export function extractOcrContext(task: GradingTask): OcrContext {
   const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
   const content = task.question?.content ?? {};
-  const title = text(content.title) || text(task.questionText);
-  const target = text(content.target);
+  const majorKey = task.majorInput?.key;
+  const resource = majorKey === 'resource' ? '' : text(content.resource);
+  const title = majorKey === 'title' ? '' : text(content.title) || text(task.questionText);
+  const target = majorKey === 'target' ? '' : text(content.target);
   return {
     subject: text(task.subject) || undefined,
-    resource: text(content.resource) || undefined,
+    resource: resource || undefined,
     title: title || undefined,
     target: target && target !== title ? target : undefined,
   };
