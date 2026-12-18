@@ -1,5 +1,5 @@
 import { BadGatewayException, Inject, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
-import { APP_CONFIG, AppConfig, ModelConfig, resolveOcrModelConfig } from '../config';
+import { APP_CONFIG, AppConfig, ModelConfig } from '../config';
 import { ModelProfilesService } from './model-profiles.service';
 import type { GradingTask } from '../entities';
 import { TraceInput, TraceResponse, TraceService } from '../trace/trace.service';
@@ -414,19 +414,22 @@ export class ModelService implements OnModuleInit {
     sha256: string,
     recordId: number,
     examples: GoldExample[] = [],
-    profile = 'default',
+    profiles: string | { ocrProfile?: string; scoringProfile?: string } = 'default',
     ocrKeywords?: string,
   ): Promise<ModelVerdict> {
-    const m = this.modelFor(profile);
+    const ocrProfile = typeof profiles === 'string' ? profiles : (profiles.ocrProfile || 'default');
+    const scoringProfile = typeof profiles === 'string' ? profiles : (profiles.scoringProfile || 'default');
+    const profileLabel = ocrProfile === scoringProfile ? scoringProfile : `${ocrProfile} → ${scoringProfile}`;
+    const m = this.modelFor(scoringProfile);
     if (!this.isUsable(m)) {
-      // mock 只给没配置模型的开发环境用；生产上选中了不完整的方案要明确失败（退还次数），不能悄悄出假分
-      if (profile !== 'default' && m !== this.profiles.config('default')) throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      // mock 只给没配置模型的开发环境用；生产上选中了不完整的模型要明确失败（退还次数），不能悄悄出假分
+      if (scoringProfile !== 'default') throw new ServiceUnavailableException(`评分模型 ${scoringProfile} 缺少 baseUrl / apiKey / name，请联系管理员`);
       return this.mock(task, sha256);
     }
 
     const started = Date.now();
     const goldExamples = examples.map((e) => ({ recordId: e.recordId, score: e.score }));
-    // 评分过程中管理员可能改方案；trace 记的是这次真正使用的配置
+    // 评分过程中管理员可能改配置；trace 记的是这次真正使用的配置
     const modelSnapshot = { name: m.name, temperature: m.temperature, maxTokens: m.maxTokens, reasoningEffort: m.reasoningEffort || '' };
     let prompt = '';
     let attempts = 0;
@@ -434,10 +437,16 @@ export class ModelService implements OnModuleInit {
     let stage: 'ocr' | 'score' = this.cfg.ocr.twoPass ? 'ocr' : 'score';
 
     try {
-      // 第一阶段：纯转录。提示词里没有题目、参考答案和评分标准，避免模型按得分点补全文字
+      // 第一阶段：纯识图。提示词里没有题目、参考答案和评分标准，避免模型按得分点补全文字
       let transcript = '';
       if (this.cfg.ocr.twoPass) {
-        const ocrM = resolveOcrModelConfig(m);
+        const ocrM = this.modelFor(ocrProfile);
+        if (!this.isUsable(ocrM)) {
+          throw new ServiceUnavailableException(`识图模型 ${ocrProfile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+        }
+        if (this.profiles.isKnownTextOnly(ocrProfile)) {
+          throw new ServiceUnavailableException(`识图模型 ${ocrProfile} 仅支持文本，无法识图，请在管理后台配置支持视觉的识图模型`);
+        }
         const rawTaskKw = task.question?.content?.keywords;
         const effectiveKw = ocrKeywords?.trim() || (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
         const ocrPrompt = buildOcrPrompt(effectiveKw);
@@ -445,7 +454,7 @@ export class ModelService implements OnModuleInit {
         try {
           const r = await this.withRetry('识别答卷', () => {
             attempts += 1;
-            return this.requestCompletion(ocrM, imageDataUrl, ocrPrompt, ocrM.ocrReasoningEffort);
+            return this.requestCompletion(ocrM, imageDataUrl, ocrPrompt);
           });
           transcript = r.text.trim().slice(0, 4000);
           ocr = {
@@ -482,7 +491,7 @@ export class ModelService implements OnModuleInit {
             sha256,
             prompt: '',
             promptVersion: PROMPT_VERSION,
-        modelProfile: profile,
+            modelProfile: profileLabel,
             modelSnapshot,
             goldExamples,
             attempts,
@@ -500,11 +509,14 @@ export class ModelService implements OnModuleInit {
         }
       }
 
-      // 第二阶段：拿固定的转录文字 + 评分标准打分
+      // 第二阶段：拿固定的识图文字 + 评分标准纯文本评分
       stage = 'score';
       prompt = buildPrompt(task, examples, transcript || undefined);
-      // 默认不再把图片发给评分阶段：学生作答只以转录文字为准，从机制上杜绝重新读图编造
-      const image = m.scoreWithImage ? imageDataUrl : undefined;
+      // 两阶段模式下评分阶段固定不发图：学生作答只以识图文字为准，从机制上杜绝重新读图编造，并直接兼容纯文本模型
+      const image = transcript ? undefined : imageDataUrl;
+      if (image && this.profiles.isKnownTextOnly(scoringProfile)) {
+        throw new ServiceUnavailableException(`单阶段模式（OCR_TWO_PASS=false）下评分模型 ${scoringProfile} 必须支持视觉，请在管理后台更换支持视觉的模型`);
+      }
       const sampleCount = m.sampleCount;
       const results = await Promise.allSettled(
         Array.from({ length: sampleCount }, () =>
@@ -544,8 +556,8 @@ export class ModelService implements OnModuleInit {
         sha256,
         prompt,
         promptVersion: PROMPT_VERSION,
-        modelProfile: profile,
-            modelSnapshot,
+        modelProfile: profileLabel,
+        modelSnapshot,
         goldExamples,
         attempts,
         latencyMs: Date.now() - started,
@@ -578,8 +590,8 @@ export class ModelService implements OnModuleInit {
         sha256,
         prompt,
         promptVersion: PROMPT_VERSION,
-        modelProfile: profile,
-            modelSnapshot,
+        modelProfile: profileLabel,
+        modelSnapshot,
         goldExamples,
         attempts,
         latencyMs: Date.now() - started,
@@ -722,13 +734,15 @@ export class ModelService implements OnModuleInit {
 
   /** 识图输入：把题干/参考答案/评分细则图片识别为纯文本 */
   async ocrDocumentImage(imageDataUrl: string, profile = 'default'): Promise<{ text: string }> {
-    const m = this.modelFor(profile);
-    const ocrM = resolveOcrModelConfig(m);
+    const ocrM = this.modelFor(profile);
     if (!this.isUsable(ocrM)) {
-      if (profile !== 'default' && m !== this.profiles.config('default')) {
-        throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      if (profile !== 'default') {
+        throw new ServiceUnavailableException(`识图模型 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
       }
       return { text: '（mock 模式：未配置模型 API Key，无法识别图片文字）' };
+    }
+    if (this.profiles.isKnownTextOnly(profile)) {
+      throw new ServiceUnavailableException(`识图模型 ${profile} 仅支持文本，无法识图，请在管理后台配置支持视觉的识图模型`);
     }
     const prompt = [
       '请准确提取图片中的全部文字内容（可能是试卷题干、参考答案或评分细则）。',
@@ -737,9 +751,7 @@ export class ModelService implements OnModuleInit {
       '2. 忽略无关水印、页码和装饰边框。',
       '3. 直接输出提取后的纯文本，不要添加任何开场白、解释或 Markdown 代码块包裹。',
     ].join('\n');
-    const r = await this.withRetry('识图输入', () =>
-      this.requestCompletion(ocrM, imageDataUrl, prompt, ocrM.ocrReasoningEffort),
-    );
+    const r = await this.withRetry('识图输入', () => this.requestCompletion(ocrM, imageDataUrl, prompt));
     return { text: r.text.trim().slice(0, 8000) };
   }
 
@@ -757,8 +769,8 @@ export class ModelService implements OnModuleInit {
   ): Promise<{ optimized: string }> {
     const m = this.modelFor(profile);
     if (!this.isUsable(m)) {
-      if (profile !== 'default' && m !== this.profiles.config('default')) {
-        throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      if (profile !== 'default') {
+        throw new ServiceUnavailableException(`评分模型 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
       }
       return {
         optimized: `【优化示例（mock 模式）】\n1. 要点完整准确：按参考答案核心要点逐条给分（共 ${input.maxScore ?? 10} 分）。\n2. 原始细则：\n${input.rubric.trim()}`,
@@ -778,9 +790,7 @@ export class ModelService implements OnModuleInit {
         '3. 语气简练、可直接作为最终评分细则使用，不要输出开场白、总结或 Markdown 代码块包裹。',
       ].join('\n'),
     ].filter(Boolean);
-    const r = await this.withRetry('优化评分细则', () =>
-      this.requestCompletion(m, undefined, parts.join('\n\n'), m.ocrReasoningEffort),
-    );
+    const r = await this.withRetry('优化评分细则', () => this.requestCompletion(m, undefined, parts.join('\n\n')));
     return { optimized: r.text.trim().slice(0, 8000) };
   }
 
@@ -801,9 +811,7 @@ export class ModelService implements OnModuleInit {
       '- 正常的简明评分要点、分档标准、参考答案都应判 ok=true，避免过度挑剔。',
       '只输出 JSON：{"ok": true/false, "reason": "不合规时的简短原因，合规留空", "suggestion": "可选改进建议"}',
     ].join('\n\n');
-    const r = await this.withRetry('内容核查', () =>
-      this.requestCompletion(m, undefined, prompt, m.ocrReasoningEffort),
-    );
+    const r = await this.withRetry('内容核查', () => this.requestCompletion(m, undefined, prompt));
     try {
       const j = extractJson(r.text);
       const ok = j.ok !== false;
@@ -876,8 +884,8 @@ export class ModelService implements OnModuleInit {
 
     const m = this.modelFor(profile);
     if (!this.isUsable(m)) {
-      if (profile !== 'default' && m !== this.profiles.config('default')) {
-        throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      if (profile !== 'default') {
+        throw new ServiceUnavailableException(`评分模型 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
       }
       return buildMockDraft();
     }
@@ -905,9 +913,7 @@ export class ModelService implements OnModuleInit {
 
     let r: { text: string; response: TraceResponse };
     try {
-      r = await this.withRetry('生成得分要点草稿', () =>
-        this.requestCompletion(m, undefined, prompt, m.ocrReasoningEffort),
-      );
+      r = await this.withRetry('生成得分要点草稿', () => this.requestCompletion(m, undefined, prompt));
     } catch (e) {
       if (e instanceof ModelOutputError) {
         throw new BadGatewayException('AI 生成得分要点草稿失败，请稍后重试');
@@ -1039,7 +1045,7 @@ export class ModelService implements OnModuleInit {
     let r: { text: string; response: TraceResponse };
     try {
       r = await this.withRetry('生成考情分析报告', () =>
-        this.requestCompletion(m, undefined, prompt, m.ocrReasoningEffort),
+        this.requestCompletion(m, undefined, prompt, m.reasoningEffort),
       );
     } catch (e) {
       if (e instanceof ModelOutputError) {

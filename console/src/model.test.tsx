@@ -16,7 +16,6 @@ const profile = (over: Record<string, unknown> = {}) => ({
     maxTokens: 8000,
     reasoningEffort: 'low',
     sampleCount: 1,
-    scoreWithImage: true,
     timeoutMs: 60000,
   },
   overrides: ['model'],
@@ -32,6 +31,16 @@ const info = (over: Record<string, unknown> = {}) => ({
   fixed: { maxRetries: 2, retryDelayMs: 800, ocrTwoPass: true, maxImageBytes: 4 * 1024 * 1024 },
   gold: { enabled: false, maxExamples: 4 },
   usage: [{ model: 'qwen-vl-max', total: 12, done: 11, failed: 1, avgLatencyMs: 4321 }],
+  ...over,
+});
+
+const flagsResp = (over: Record<string, unknown> = {}) => ({
+  models: ['default', 'fast'],
+  visionModels: ['default', 'fast'],
+  flags: [
+    { key: 'ocr_model', label: '识图模型', description: '', type: 'string', default: 'default', overrides: [] },
+    { key: 'scoring_model', label: '评分模型', description: '', type: 'string', default: 'default', overrides: [] },
+  ],
   ...over,
 });
 
@@ -51,31 +60,47 @@ describe('管理端模型页', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('列出多个方案、视觉状态和近 7 天评分', async () => {
-    fetchMock.mockImplementation(async () => json(200, info()));
+  it('列出模型池、能力状态和近 7 天评分', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).includes('/api/admin/flags') ? json(200, flagsResp()) : json(200, info()),
+    );
     renderPage();
-    expect(await screen.findByText('fast')).toBeInTheDocument();
-    expect(screen.getAllByText('可读图')).toHaveLength(2);
+    expect(await screen.findByText('qwen-vl-plus')).toBeInTheDocument();
+    expect(screen.getAllByText('支持识图')).toHaveLength(2);
     expect(screen.getByText('12')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '新增方案' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新增模型' })).toBeInTheDocument();
   });
 
   it('默认模型不可用时明确提示会是 mock 分', async () => {
-    fetchMock.mockImplementation(async () => json(200, info({ profiles: [profile({ apiKeyConfigured: false, ready: false })] })));
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).includes('/api/admin/flags')
+        ? json(200, flagsResp())
+        : json(200, info({ profiles: [profile({ apiKeyConfigured: false, ready: false })] })),
+    );
     renderPage();
     expect(await screen.findByText('默认模型不可用')).toBeInTheDocument();
     expect(screen.getByText(/分数是假的/)).toBeInTheDocument();
   });
 
-  it('测试读图会调后端并显示结果', async () => {
-    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
-      if (init?.method === 'POST') return json(201, profile({ name: 'fast', vision: { ok: false, checkedAt: null, error: 'image_url is not supported' } }));
+  it('探测视觉会调后端并显示结果', async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return json(201, profile({ name: 'fast', vision: { ok: false, checkedAt: '2026-11-17T08:01:00.000Z', error: 'image_url is not supported' } }));
+      if (String(url).includes('/api/admin/flags')) return json(200, flagsResp());
       return json(200, info());
     });
     renderPage();
-    await screen.findByText('fast');
-    await userEvent.click(screen.getAllByText('测试读图')[1]);
+    await screen.findByText('qwen-vl-plus');
+    await userEvent.click(screen.getAllByText('探测视觉')[1]);
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/api/admin/model/fast/test'))).toBe(true));
-    expect(await screen.findByText(/「fast」读不了图/)).toBeInTheDocument();
+    expect(await screen.findByText(/「fast」仅支持文本/)).toBeInTheDocument();
+  });
+
+  it('flags 加载失败时禁用全局默认分配保存，防止误覆盖为 default', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).includes('/api/admin/flags') ? json(500, { message: 'boom' }) : json(200, info()),
+    );
+    renderPage();
+    await screen.findByText('qwen-vl-plus');
+    expect(screen.getByRole('button', { name: '保存默认分配' })).toBeDisabled();
   });
 });

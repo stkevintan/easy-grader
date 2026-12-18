@@ -38,7 +38,7 @@ export function AdminFlagsPage() {
   const [notice, setNotice] = useState('');
   const flags = useQuery({
     queryKey: ['admin-flags'],
-    queryFn: () => api<{ modelProfiles: string[]; flags: FlagDef[] }>('GET', '/api/admin/flags'),
+    queryFn: () => api<{ models: string[]; visionModels: string[]; ocrTwoPass?: boolean; flags: FlagDef[] }>('GET', '/api/admin/flags'),
   });
   const audit = useQuery({
     queryKey: ['admin-flags-audit'],
@@ -58,7 +58,9 @@ export function AdminFlagsPage() {
     }
   };
   const close = () => setModal(null);
-  const profiles = flags.data?.modelProfiles ?? ['default'];
+  const models = flags.data?.models ?? ['default'];
+  const visionModels = flags.data?.visionModels ?? [];
+  const ocrTwoPass = flags.data?.ocrTwoPass ?? true;
 
   return (
     <div className="flex flex-col gap-3">
@@ -134,7 +136,9 @@ export function AdminFlagsPage() {
           flag={modal.flag}
           override={modal.override}
           orgs={modal.orgs}
-          profiles={profiles}
+          models={models}
+          visionModels={visionModels}
+          ocrTwoPass={ocrTwoPass}
           onSaved={() => {
             setNotice('已保存，扩展最晚 5 分钟内生效');
             refresh();
@@ -162,30 +166,49 @@ function FlagDialog({
   flag,
   override: o,
   orgs,
-  profiles,
+  models,
+  visionModels,
+  ocrTwoPass,
   onSaved,
   onClose,
 }: {
   flag: FlagDef;
   override: FlagOverride | null;
   orgs: OrgOption[];
-  profiles: string[];
+  models: string[];
+  visionModels: string[];
+  ocrTwoPass: boolean;
   onSaved: () => void;
   onClose: () => void;
 }) {
+  const scoringChoices = ocrTwoPass ? models : visionModels;
   const valueField: DialogField =
     flag.type === 'boolean'
       ? { name: 'value', label: '取值', type: 'select', options: [['true', '开'], ['false', '关']], value: String(o ? o.value : !flag.default) }
-      : flag.key === 'model_profile'
-        ? { name: 'value', label: '取值', type: 'select', options: profiles.map((p) => [p, p]), value: String(o ? o.value : flag.default) }
-        : {
+      : flag.key === 'ocr_model'
+        ? {
             name: 'value',
-            label: '取值',
-            type: flag.type === 'number' ? 'number' : 'text',
-            step: 'any',
-            value: String(o ? o.value : flag.default),
-            placeholder: flag.key === 'min_extension_version' ? '如 0.2.0，留空表示不限制' : '',
-          };
+            label: '识图模型（仅支持视觉）',
+            type: 'select',
+            options: visionModels.length ? visionModels.map((p): [string, string] => [p, p]) : [['', '（暂无支持视觉的模型，请先在模型页探测）']],
+            value: visionModels.includes(String(o ? o.value : flag.default)) ? String(o ? o.value : flag.default) : (visionModels[0] ?? ''),
+          }
+        : flag.key === 'scoring_model'
+          ? {
+              name: 'value',
+              label: ocrTwoPass ? '评分模型' : '评分模型（单阶段需支持视觉）',
+              type: 'select',
+              options: scoringChoices.length ? scoringChoices.map((p): [string, string] => [p, p]) : [['', '（暂无支持视觉的模型，请先在模型页探测）']],
+              value: scoringChoices.includes(String(o ? o.value : flag.default)) ? String(o ? o.value : flag.default) : (scoringChoices[0] ?? ''),
+            }
+          : {
+              name: 'value',
+              label: '取值',
+              type: flag.type === 'number' ? 'number' : 'text',
+              step: 'any',
+              value: String(o ? o.value : flag.default),
+              placeholder: flag.key === 'min_extension_version' ? '如 0.2.0，留空表示不限制' : '',
+            };
   const fields: DialogField[] = o
     ? [valueField]
     : [

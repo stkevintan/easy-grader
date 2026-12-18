@@ -85,7 +85,6 @@ async function startAppServer(dataDir) {
       MODEL_TIMEOUT_MS: '15000',
       MODEL_SAMPLE_COUNT: '1',
       OCR_TWO_PASS: 'true',
-      SCORE_WITH_IMAGE: 'false',
       GOLD_ENABLED: 'false',
       SAVE_TRACES: 'false',
     },

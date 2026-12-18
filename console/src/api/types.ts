@@ -269,16 +269,11 @@ export interface AdminModelProfile {
   model: string;
   baseUrl: string;
   apiKeyConfigured: boolean;
-  ocrModel: string;
-  ocrBaseUrl: string;
-  ocrApiKeyConfigured: boolean;
   params: {
     temperature: number;
     maxTokens: number;
     reasoningEffort: string;
-    ocrReasoningEffort: string;
     sampleCount: number;
-    scoreWithImage: boolean;
     timeoutMs: number;
   };
   /** 哪些字段来自控制台（其余沿用环境变量） */

@@ -154,7 +154,7 @@ export class JudgeRecord {
   @Column({ type: 'boolean', default: false }) autoSubmitted!: boolean;
   @Column({ type: 'boolean', default: false }) charged!: boolean;
   @Column({ type: 'varchar', default: '' }) model!: string;
-  /** 评分时用的模型方案（功能开关 model_profile），用于比较不同方案的效果 */
+  /** 评分时用的模型标识（来自功能开关 ocr_model / scoring_model），用于比较不同模型的效果 */
   @Column({ type: 'varchar', default: 'default' }) modelProfile!: string;
   @Column({ type: 'integer', default: 0 }) latencyMs!: number;
   @Column({ type: 'text', default: '' }) error!: string;
@@ -226,9 +226,9 @@ export class FeatureFlagAudit {
 }
 
 /**
- * 一个模型方案：default 是默认模型，其余名字对应功能开关 model_profile 的取值。
+ * 模型池中的一条模型配置：default 是默认模型，其余名字供功能开关 ocr_model / scoring_model 选择。
  * 模型名、地址、密钥和参数都可以在控制台改；没填的字段沿用 MODEL_* 环境变量。
- * 只有通过视觉探测（能真的读图）的方案才能保存并生效。
+ * 保存时会探测视觉能力（visionOk）：通过的模型可用于「识图」与「评分」，未通过（仅文本）的模型仅可用于「评分」。
  */
 @Entity('model_profiles')
 export class ModelProfile {
@@ -242,18 +242,9 @@ export class ModelProfile {
   @Column({ type: 'integer', nullable: true }) maxTokens!: number | null;
   /** '' 表示不传该参数 */
   @Column({ type: 'varchar', nullable: true }) reasoningEffort!: string | null;
-  /** 转录阶段的思考强度；null 表示跟 reasoningEffort 一样，'' 表示不传 */
-  @Column({ type: 'varchar', nullable: true }) ocrReasoningEffort!: string | null;
-  /** 独立识图模型名；null 表示沿用环境变量，'' 表示显式沿用主模型 */
-  @Column({ type: 'varchar', nullable: true }) ocrModel!: string | null;
-  /** 独立识图接口地址；null 表示沿用环境变量，'' 表示显式沿用主模型 */
-  @Column({ type: 'varchar', nullable: true }) ocrBaseUrl!: string | null;
-  /** 独立识图 API Key；null 表示沿用环境变量或主模型 API Key */
-  @Column({ type: 'varchar', nullable: true }) ocrApiKey!: string | null;
   @Column({ type: 'integer', nullable: true }) sampleCount!: number | null;
-  @Column({ type: 'boolean', nullable: true }) scoreWithImage!: boolean | null;
   @Column({ type: 'integer', nullable: true }) timeoutMs!: number | null;
-  /** 最近一次视觉探测的结果；保存前必须为 true */
+  /** 最近一次视觉探测的结果；仅 visionOk=true 的模型允许选作识图模型 */
   @Column({ type: 'boolean', default: false }) visionOk!: boolean;
   @Column({ type: 'datetime', nullable: true }) visionCheckedAt!: Date | null;
   @Column({ type: 'text', default: '' }) visionError!: string;
