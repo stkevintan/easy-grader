@@ -341,7 +341,12 @@ export function isBlankOcr(text: string): boolean {
   return t === '' || t === '空白';
 }
 
-export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], transcript?: string): string {
+export function buildPrompt(
+  task: GradingTask,
+  examples: GoldExample[] = [],
+  transcript?: string,
+  ocrKeywords?: string,
+): string {
   const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
   const content = task.question?.content ?? {};
   const questionType = text(task.question?.type) || task.questionType;
@@ -418,6 +423,13 @@ export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], tra
         '【已转录的答卷文字】',
         transcript,
         '这段文字由独立的转录环节逐字生成，□ 表示无法辨认。评分时学生作答内容以这段文字为准，不要重新逐字识别图片，也不要根据评分标准补全其中没有的词；ocr_text 字段留空字符串。',
+      ].join('\n'),
+    );
+  } else if (ocrKeywords?.trim()) {
+    parts.push(
+      [
+        '【识图辅助词（仅在笔迹确实近似时辅助辨认，严禁凭空补写学生未写出的词）】',
+        ocrKeywords.trim().slice(0, 500),
       ].join('\n'),
     );
   }
@@ -503,6 +515,8 @@ export class ModelService implements OnModuleInit {
     try {
       // 第一阶段：纯识图。提示词里没有题目、参考答案和评分标准，避免模型按得分点补全文字
       let transcript = '';
+      const rawTaskKw = task.question?.content?.keywords;
+      const effectiveKw = ocrKeywords?.trim() || (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
       if (this.cfg.ocr.twoPass) {
         const ocrM = this.modelFor(ocrProfile);
         if (!this.isUsable(ocrM)) {
@@ -511,14 +525,16 @@ export class ModelService implements OnModuleInit {
         if (this.profiles.isKnownTextOnly(ocrProfile)) {
           throw new ServiceUnavailableException(`识图模型 ${ocrProfile} 仅支持文本，无法识图，请在管理后台配置支持视觉的识图模型`);
         }
-        const rawTaskKw = task.question?.content?.keywords;
-        const effectiveKw = ocrKeywords?.trim() || (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
         const ocrPrompt = buildOcrPrompt(effectiveKw, extractOcrContext(task));
         const ocrStarted = Date.now();
         try {
-          const r = await this.withRetry('识别答卷', () => {
+          const r = await this.withRetry('识别答卷', async () => {
             attempts += 1;
-            return this.requestCompletion(ocrM, imageDataUrl, ocrPrompt);
+            const res = await this.requestCompletion(ocrM, imageDataUrl, ocrPrompt);
+            if (res.response.finishReason === 'length') {
+              throw new ModelOutputError('识图输出因达到 max_tokens 被截断', res.response);
+            }
+            return res;
           });
           transcript = r.text.trim().slice(0, 4000);
           ocr = {
@@ -575,7 +591,7 @@ export class ModelService implements OnModuleInit {
 
       // 第二阶段：拿固定的识图文字 + 评分标准纯文本评分
       stage = 'score';
-      prompt = buildPrompt(task, examples, transcript || undefined);
+      prompt = buildPrompt(task, examples, transcript || undefined, transcript ? undefined : effectiveKw);
       // 两阶段模式下评分阶段固定不发图：学生作答只以识图文字为准，从机制上杜绝重新读图编造，并直接兼容纯文本模型
       const image = transcript ? undefined : imageDataUrl;
       if (image && this.profiles.isKnownTextOnly(scoringProfile)) {

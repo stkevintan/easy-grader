@@ -207,5 +207,24 @@ describe('两阶段阅卷防放水机制 (PROMPT_VERSION 8)', () => {
     expect(blank.score).toBe(0);
     expect(blank.confidence).toBeLessThanOrEqual(0.3);
     expect(blank.ocrText).toBe('（空白）');
+
+    const singlePassPrompt = buildPrompt(
+      {
+        subject: '语文',
+        maxScore: 6,
+        scoreStep: 1,
+        questionType: '简答',
+        questionText: '题干',
+        referenceAnswer: '',
+        rubric: '标准',
+        question: { type: '简答', content: { score: 6 } },
+        majorInput: null,
+      } as unknown as Parameters<typeof buildPrompt>[0],
+      [],
+      undefined,
+      '种业振兴, 关键核心技术',
+    );
+    expect(singlePassPrompt).toContain('【识图辅助词');
+    expect(singlePassPrompt).toContain('种业振兴, 关键核心技术');
   });
 });
