@@ -2,8 +2,8 @@ import { BadGatewayException, Inject, Injectable, Logger, OnModuleInit, ServiceU
 import { APP_CONFIG, AppConfig, ModelConfig } from '../config';
 import { ModelProfilesService } from './model-profiles.service';
 import type { GradingTask } from '../entities';
-import { TraceInput, TraceResponse, TraceService } from '../trace/trace.service';
-import type { GoldExample } from './gold.service';
+import { TraceResponse, TraceService } from '../trace/trace.service';
+import { formatGoldExample, type GoldExample } from './gold.service';
 import { canGivePartial, scoreFromPoints, snapScore as snapRubricScore } from './rubric';
 
 export type PointLevel = 'full' | 'partial' | 'none';
@@ -15,9 +15,10 @@ export type PointLevel = 'full' | 'partial' | 'none';
  * 3：引用忽略「（划掉：…）」标注；明确要点句是得分单位、标准里的典型事例也算依据
  * 4：majorInput 指向参考答案/题干时，额外带上 question.content.command 作为评分细则
  * 5：零基举证 + 先挑刺后定档（quote→missing→level→delta）、严打空泛套话与辛苦分、OCR 禁改错别字、已确认 rubricPoints 代码硬算分
- * 6：第一阶段识图附带题目/材料背景（严格隔离参考答案与评分标准），辅助辨认潦草专有名词与连笔字
+ * 6：两阶段识图附带题目背景（已由 7 替代）
+ * 7：融合单阶段（一次多模态调用先输出 ocr_text 再逐点输出 points）+ 老师改分原因/逐点改判回流校准示例
  */
-export const PROMPT_VERSION = 6;
+export const PROMPT_VERSION = 7;
 
 /** 模型对评分标准中某一个点的判定；quote 必须能在转录文字里找到原文 */
 export interface VerdictPoint {
@@ -99,6 +100,7 @@ export function parseVerdict(
   task: Pick<GradingTask, 'maxScore' | 'scoreStep'> & { rubricPoints?: GradingTask['rubricPoints'] },
   model: string,
   source = '',
+  requireOcr = false,
 ): ModelVerdict {
   const j = extractJson(text);
   const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN);
@@ -106,7 +108,24 @@ export function parseVerdict(
   const reasons = Array.isArray(j.reasons)
     ? j.reasons.filter((r): r is string => typeof r === 'string').map((r) => r.slice(0, 300)).slice(0, 10)
     : [];
-  const ocrText = str(j.ocr_text ?? j.ocrText, 4000);
+  const rawOcr = j.ocr_text ?? j.ocrText;
+  const hasOcrField = typeof rawOcr === 'string';
+  if (requireOcr && !source && !hasOcrField) {
+    throw new ModelOutputError('模型未返回 ocr_text 识别文本');
+  }
+  const ocrText = str(rawOcr, 4000);
+  if (!source && hasOcrField && isBlankOcr(ocrText)) {
+    const conf = num(j.confidence);
+    const confidence = Number.isFinite(conf) ? Math.min(Math.max(conf > 1 ? conf / 100 : conf, 0), 0.3) : 0.2;
+    return {
+      score: 0,
+      confidence,
+      ocrText: ocrText || '（空白）',
+      reasons: reasons.length ? reasons : ['图片中没有可辨认的手写答案'],
+      comment: str(j.comment, 1000) || '未识别到作答',
+      model,
+    };
+  }
   const quoteSource = normalizeQuote(source || ocrText);
   const confirmedRubric =
     task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
@@ -195,7 +214,7 @@ export function parseVerdict(
             : Math.min(Math.max(rawDelta, 0), task.maxScore);
       }
       points.push({
-        rubric: rubricKey.slice(0, 20),
+        rubric: rubricKey,
         level,
         delta,
         quote,
@@ -250,76 +269,13 @@ export function parseVerdict(
   };
 }
 
-export interface OcrContext {
-  subject?: string;
-  resource?: string;
-  title?: string;
-  target?: string;
-}
-
-const OCR_RESOURCE_MAX_CHARS = 1500;
-const OCR_TITLE_MAX_CHARS = 600;
-
-/** 提取识图阶段可用的题目背景（严格排除参考答案、评分标准、细则等，防止按得分点脑补放水） */
-export function extractOcrContext(task: GradingTask): OcrContext {
-  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-  const content = task.question?.content ?? {};
-  const majorKey = task.majorInput?.key;
-  const resource = majorKey === 'resource' ? '' : text(content.resource);
-  const title = majorKey === 'title' ? '' : text(content.title) || text(task.questionText);
-  const target = majorKey === 'target' ? '' : text(content.target);
-  return {
-    subject: text(task.subject) || undefined,
-    resource: resource || undefined,
-    title: title || undefined,
-    target: target && target !== title ? target : undefined,
-  };
-}
-
-/** 第一阶段：识图转录。仅可带题目/材料背景（严格不带参考答案和评分标准），避免按得分点“补全”文字 */
-export function buildOcrPrompt(keywords?: string, ctx?: OcrContext): string {
-  const kw = keywords?.trim();
-  const lines = [
-    '请逐字转录图片中学生手写的答卷内容。',
-    '要求：',
-    '1. 只转录学生手写的内容，忽略印刷的题目、题号、分值、页眉页脚。',
-    '2. 只转录纸面上实际写出的字；遇到笔画粘连的潦草连笔字，可结合字形笔画、基本汉语构词与下方题目背景辨认；完全无法辨认的字用 □ 代替，看不清几个字就写几个 □。',
-    '3. 严禁凭空补写、续写学生未写出的词语或句子；只辨认已写出的潦草字迹，宁可写 □ 也不要编造。',
-    '4. 忠实保留学生写出的错别字、漏字和病句，严禁自动纠正错别字或润色语句。',
-    '5. 保留学生原有的序号和换行；划掉的内容用「（划掉：…）」标出。',
-    '6. 如果图片中没有手写内容，只输出：（空白）',
-  ];
-  if (kw) {
-    lines.push(
-      `7. 以下为老师提供的可能出现的参考关键词，仅当手写字迹潦草且笔画字形与关键词高度吻合时可参考辨认，严禁凭空编造答卷中未写出的词：${kw}`,
-    );
-  }
-  const bgLines: string[] = [];
-  const subject = ctx?.subject?.trim();
-  const resource = ctx?.resource?.trim();
-  const title = ctx?.title?.trim();
-  const target = ctx?.target?.trim();
-  if (subject) bgLines.push(`学科：${subject}`);
-  if (resource) bgLines.push(`材料：${resource.slice(0, OCR_RESOURCE_MAX_CHARS)}`);
-  if (title) bgLines.push(`题目：${title.slice(0, OCR_TITLE_MAX_CHARS)}`);
-  if (target && target !== title) bgLines.push(`题目目标：${target.slice(0, OCR_TITLE_MAX_CHARS)}`);
-  if (bgLines.length) {
-    lines.push(
-      '【题目背景（仅用于辅助辨认潦草专有名词与连笔字形，严禁照抄题目或凭空补全学生未写出的内容）】',
-      ...bgLines,
-    );
-  }
-  lines.push('直接输出转录文字，不要解释，不要输出 JSON。');
-  return lines.join('\n');
-}
-
 /** 转录结果是否表示空白答卷 */
 export function isBlankOcr(text: string): boolean {
   const t = text.replace(/[\s（）()【】[\]「」]/g, '');
   return t === '' || t === '空白';
 }
 
-export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], transcript?: string): string {
+export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], ocrKeywords?: string): string {
   const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
   const content = task.question?.content ?? {};
   const questionType = text(task.question?.type) || task.questionType;
@@ -329,11 +285,12 @@ export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], tra
   const resource = text(content.resource);
   const target = text(content.target);
   const targetCommand = text(content.target_command);
-  const keywords = text(content.keywords);
+  const taskKeywords = text(content.keywords);
+  const extraOcrKeywords = text(ocrKeywords);
   const extra = text(task.question?.extra);
   const rubric = text(task.majorInput?.content) || task.rubric;
   const parts = [
-    `你是一名经验丰富、严格公正的${task.subject}阅卷老师。请根据下面的题目、参考答案和评分标准，给这份学生手写答卷打分。`,
+    `你是一名经验丰富、严格公正的${task.subject}阅卷老师。请直接阅读图片中的学生手写答卷，根据下面的题目、参考答案和评分标准，先忠实转写再逐点打分。`,
     `满分：${task.maxScore} 分；给分步长：${task.scoreStep} 分。`,
   ];
   if (questionType) parts.push(`题型：${questionType}`);
@@ -378,24 +335,20 @@ export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], tra
   }
   // majorInput 可能指向参考答案/题干；评分细则单独带上，避免被覆盖后丢失
   if (command && command !== rubric && command !== reference) parts.push(`【评分细则】\n${command}`);
-  if (keywords) parts.push(`【关键词】\n${keywords}`);
+  if (taskKeywords) parts.push(`【关键词】\n${taskKeywords}`);
+  if (extraOcrKeywords) {
+    parts.push(
+      `【参考关键词】\n${extraOcrKeywords}\n（仅当手写字迹潦草且笔画字形与关键词高度吻合时可参考辨认，严禁凭空编造答卷中未写出的词）`,
+    );
+  }
   if (extra) parts.push(`【补充说明】\n${extra}`);
   if (examples.length) {
     parts.push(
       [
         '【老师已确认的评分示例】',
-        '以下是本题其他学生的作答（识别文字）和老师最终确认的分数，用于校准本题的评分尺度：',
-        ...examples.map((e, i) => `示例${i + 1}（${e.score} 分）：${e.ocrText}`),
-        '请特别注意低分与 0 分示例的严格尺度：字数多、语句通顺但未踩到核心采分点的作答同样必须给 0 分或低分。这些示例只反映评分尺度，请仍然以【评分标准】为准，独立判断这份答卷。',
-      ].join('\n'),
-    );
-  }
-  if (transcript) {
-    parts.push(
-      [
-        '【已转录的答卷文字】',
-        transcript,
-        '这段文字由独立的转录环节逐字生成，□ 表示无法辨认。评分时学生作答内容以这段文字为准，不要重新逐字识别图片，也不要根据评分标准补全其中没有的词；ocr_text 字段留空字符串。',
+        '以下是本题其他学生的作答（识别文字）和老师最终确认的分数（含改判原因），用于校准本题的评分尺度：',
+        ...examples.map((e, i) => formatGoldExample(e, i)),
+        '请特别注意低分、0 分与老师压分改判示例的严格尺度：字数多、语句通顺但未踩到核心采分点的作答同样必须给 0 分或低分。这些示例只反映评分尺度，请仍然以【评分标准】为准，独立判断这份答卷。',
       ].join('\n'),
     );
   }
@@ -403,20 +356,14 @@ export function buildPrompt(task: GradingTask, examples: GoldExample[] = [], tra
   parts.push(
     [
       '要求：',
-      transcript
-        ? '1. 学生作答内容以【已转录的答卷文字】为准，不要从图片重新识别或补全文字。'
-        : '1. 先逐字识别答卷内容；看不清的地方用 □ 代替，不要臆测，不要自动纠正学生的错别字。',
-      '2. 逐条对照评分标准输出 points，每条严格按 quote → missing → level → delta 顺序思考并输出（先找原文、再挑刺写缺失、最后定档给分）。',
-      transcript
-        ? '3. 每个 full / partial 点的 quote 必须从【已转录的答卷文字】中原文摘录一段连续文字；没有对应原文时 quote 留空、missing 写明未提及、level 写 none、delta 写 0。不得改写、拼接或从图片中另找。'
-        : '3. 每个 full / partial 点的 quote 必须从你识别出的答卷文字中原文摘录一段连续文字；没有对应原文时不得给分。',
+      '1. 先在 ocr_text 字段逐字忠实转写图片中学生手写的内容（忽略印刷题干/题号/页眉页脚）：只写确实看清的字，看不清用 □ 代替，严禁按评分标准补全未写出的词，严禁自动纠正学生的错别字或润色语句；划掉的内容用「（划掉：…）」标出；无手写内容填「（空白）」。',
+      '2. 再逐条对照评分标准输出 points，每条严格按 quote → missing → level → delta 顺序思考并输出（先找原文、再挑刺写缺失、最后定档给分）。',
+      '3. 每个 full / partial 点的 quote 必须从你刚输出的 ocr_text 中原文摘录一段连续文字；没有对应原文时 quote 留空、missing 写明未提及、level 写 none、delta 写 0，不得改写或拼接。',
       '4. 坚持零基举证：不给辛苦分和同情分，不因字数多或套话通顺就放水，也不要因为措辞不同但确凿命中核心语义就误扣。',
       '5. 总分由各点按评分标准汇总（如“答任意三点得满分”），不要重复计算同一个点。',
       '6. 答卷空白、与题目无关或无法辨认时给 0 分，并把 confidence 设低。',
-      '7. 只输出一个 JSON 对象，不要输出任何其他文字：',
-      transcript
-        ? `{"points": [{"rubric": "${exampleRubricId}", "quote": "转录文字中的连续原文片段，无则留空", "missing": "先写缺失的核心要点/未结合原文处/是否空泛套话，无缺陷填无", "level": "none", "delta": 0}], "confidence": 0到1之间的数字, "reasons": ["得分/扣分点说明"], "comment": "一句话评语"}`
-        : `{"points": [{"rubric": "${exampleRubricId}", "quote": "识别文字中的连续原文片段，无则留空", "missing": "先写缺失的核心要点/未结合原文处/是否空泛套话，无缺陷填无", "level": "none", "delta": 0}], "confidence": 0到1之间的数字, "ocr_text": "识别出的答卷文字", "reasons": ["得分/扣分点说明"], "comment": "一句话评语"}`,
+      '7. 只输出一个 JSON 对象，必须把 ocr_text 放在 points 之前，不要输出任何其他文字：',
+      `{"ocr_text": "逐字识别出的答卷文字，空白填（空白）", "points": [{"rubric": "${exampleRubricId}", "quote": "ocr_text 中的连续原文片段，无则留空", "missing": "先写缺失的核心要点/未结合原文处/是否空泛套话，无缺陷填无", "level": "none", "delta": 0}], "confidence": 0到1之间的数字, "reasons": ["得分/扣分点说明"], "comment": "一句话评语"}`,
     ].join('\n'),
   );
   return parts.join('\n\n');
@@ -456,115 +403,34 @@ export class ModelService implements OnModuleInit {
     sha256: string,
     recordId: number,
     examples: GoldExample[] = [],
-    profiles: string | { ocrProfile?: string; scoringProfile?: string } = 'default',
+    profile = 'default',
     ocrKeywords?: string,
   ): Promise<ModelVerdict> {
-    const ocrProfile = typeof profiles === 'string' ? profiles : (profiles.ocrProfile || 'default');
-    const scoringProfile = typeof profiles === 'string' ? profiles : (profiles.scoringProfile || 'default');
-    const profileLabel = ocrProfile === scoringProfile ? scoringProfile : `${ocrProfile} → ${scoringProfile}`;
-    const m = this.modelFor(scoringProfile);
+    const profileName = profile || 'default';
+    const m = this.modelFor(profileName);
     if (!this.isUsable(m)) {
       // mock 只给没配置模型的开发环境用；生产上选中了不完整的模型要明确失败（退还次数），不能悄悄出假分
-      if (scoringProfile !== 'default') throw new ServiceUnavailableException(`评分模型 ${scoringProfile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      if (profileName !== 'default') throw new ServiceUnavailableException(`模型 ${profileName} 缺少 baseUrl / apiKey / name，请联系管理员`);
       return this.mock(task, sha256);
+    }
+    if (this.profiles.isKnownTextOnly(profileName)) {
+      throw new ServiceUnavailableException(`模型 ${profileName} 仅支持文本，无法看图评分，请在管理后台更换支持视觉的模型`);
     }
 
     const started = Date.now();
     const goldExamples = examples.map((e) => ({ recordId: e.recordId, score: e.score }));
     // 评分过程中管理员可能改配置；trace 记的是这次真正使用的配置
     const modelSnapshot = { name: m.name, temperature: m.temperature, maxTokens: m.maxTokens, reasoningEffort: m.reasoningEffort || '' };
-    let prompt = '';
+    const prompt = buildPrompt(task, examples, ocrKeywords);
     let attempts = 0;
-    let ocr: TraceInput['ocr'] | undefined;
-    let stage: 'ocr' | 'score' = this.cfg.ocr.twoPass ? 'ocr' : 'score';
 
     try {
-      // 第一阶段：纯识图。提示词里没有题目、参考答案和评分标准，避免模型按得分点补全文字
-      let transcript = '';
-      if (this.cfg.ocr.twoPass) {
-        const ocrM = this.modelFor(ocrProfile);
-        if (!this.isUsable(ocrM)) {
-          throw new ServiceUnavailableException(`识图模型 ${ocrProfile} 缺少 baseUrl / apiKey / name，请联系管理员`);
-        }
-        if (this.profiles.isKnownTextOnly(ocrProfile)) {
-          throw new ServiceUnavailableException(`识图模型 ${ocrProfile} 仅支持文本，无法识图，请在管理后台配置支持视觉的识图模型`);
-        }
-        const rawTaskKw = task.question?.content?.keywords;
-        const effectiveKw = ocrKeywords?.trim() || (typeof rawTaskKw === 'string' ? rawTaskKw.trim() : '') || undefined;
-        const ocrPrompt = buildOcrPrompt(effectiveKw, extractOcrContext(task));
-        const ocrStarted = Date.now();
-        try {
-          const r = await this.withRetry('识别答卷', () => {
-            attempts += 1;
-            return this.requestCompletion(ocrM, imageDataUrl, ocrPrompt);
-          });
-          transcript = r.text.trim().slice(0, 4000);
-          ocr = {
-            prompt: ocrPrompt,
-            text: transcript,
-            attempts,
-            latencyMs: Date.now() - ocrStarted,
-            response: r.response,
-          };
-        } catch (e) {
-          ocr = {
-            prompt: ocrPrompt,
-            text: '',
-            attempts,
-            latencyMs: Date.now() - ocrStarted,
-            response: e instanceof ModelOutputError ? e.response : undefined,
-            error: `${(e as Error).name}: ${(e as Error).message}`,
-          };
-          throw e;
-        }
-        if (isBlankOcr(transcript)) {
-          const verdict: ModelVerdict = {
-            score: 0,
-            confidence: 0.2,
-            ocrText: transcript || '（空白）',
-            reasons: ['图片中没有可辨认的手写答案'],
-            comment: '未识别到作答',
-            model: ocr.response?.model || ocrM.name,
-          };
-          await this.trace.save({
-            recordId,
-            task,
-            imageDataUrl,
-            sha256,
-            prompt: '',
-            promptVersion: PROMPT_VERSION,
-            modelProfile: profileLabel,
-            modelSnapshot,
-            goldExamples,
-            attempts,
-            latencyMs: Date.now() - started,
-            ocr,
-            verdict: {
-              score: verdict.score,
-              confidence: verdict.confidence,
-              ocrText: verdict.ocrText,
-              reasons: verdict.reasons,
-              comment: verdict.comment,
-            },
-          });
-          return verdict;
-        }
-      }
-
-      // 第二阶段：拿固定的识图文字 + 评分标准纯文本评分
-      stage = 'score';
-      prompt = buildPrompt(task, examples, transcript || undefined);
-      // 两阶段模式下评分阶段固定不发图：学生作答只以识图文字为准，从机制上杜绝重新读图编造，并直接兼容纯文本模型
-      const image = transcript ? undefined : imageDataUrl;
-      if (image && this.profiles.isKnownTextOnly(scoringProfile)) {
-        throw new ServiceUnavailableException(`单阶段模式（OCR_TWO_PASS=false）下评分模型 ${scoringProfile} 必须支持视觉，请在管理后台更换支持视觉的模型`);
-      }
       const sampleCount = m.sampleCount;
       const results = await Promise.allSettled(
         Array.from({ length: sampleCount }, () =>
           this.withRetry('评分', () => {
             attempts += 1;
-            return this.requestVerdict(m, task, image, prompt, transcript || undefined);
+            return this.requestVerdict(m, task, imageDataUrl, prompt);
           }),
         ),
       );
@@ -582,7 +448,6 @@ export class ModelService implements OnModuleInit {
       const chosen = ok.find((x) => x.verdict.score === median) ?? ok[0];
       const spread = sampleScores[sampleScores.length - 1] - sampleScores[0];
       const verdict: ModelVerdict = { ...chosen.verdict };
-      if (transcript) verdict.ocrText = transcript;
       if (sampleCount > 1) {
         verdict.samples = sampleScores;
         verdict.spread = spread;
@@ -598,12 +463,11 @@ export class ModelService implements OnModuleInit {
         sha256,
         prompt,
         promptVersion: PROMPT_VERSION,
-        modelProfile: profileLabel,
+        modelProfile: profileName,
         modelSnapshot,
         goldExamples,
         attempts,
         latencyMs: Date.now() - started,
-        ocr,
         response: chosen.response,
         samples: results.map((r) =>
           r.status === 'fulfilled'
@@ -632,14 +496,13 @@ export class ModelService implements OnModuleInit {
         sha256,
         prompt,
         promptVersion: PROMPT_VERSION,
-        modelProfile: profileLabel,
+        modelProfile: profileName,
         modelSnapshot,
         goldExamples,
         attempts,
         latencyMs: Date.now() - started,
-        ocr,
-        // 评分阶段失败时把原始回复也留下，便于分析截断/格式问题；识别阶段的回复已在 ocr 里
-        response: stage === 'score' && e instanceof ModelOutputError ? e.response : undefined,
+        // 失败时把原始回复也留下，便于分析截断/格式问题
+        response: e instanceof ModelOutputError ? e.response : undefined,
         error: `${(e as Error).name}: ${(e as Error).message}`,
       });
       throw e;
@@ -670,7 +533,7 @@ export class ModelService implements OnModuleInit {
   ): Promise<{ verdict: ModelVerdict; response: TraceResponse }> {
     const { text, response } = await this.requestCompletion(m, imageDataUrl, prompt);
     try {
-      return { verdict: parseVerdict(text, task, response.model || m.name, source), response };
+      return { verdict: parseVerdict(text, task, response.model || m.name, source, !source), response };
     } catch (e) {
       if (e instanceof ModelOutputError) throw new ModelOutputError(e.message, response);
       throw e;

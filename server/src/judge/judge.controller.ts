@@ -125,7 +125,11 @@ export class JudgeController {
   @Post('records/:id/confirm')
   async confirm(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: ConfirmDto, @Req() req: Request) {
     await this.flags.assertClientVersion(u.id, req.headers[CLIENT_VERSION_HEADER]);
-    return this.judge.confirm(u.id, id, dto.modifiedScore, dto.isAuto ?? false);
+    return this.judge.confirm(u.id, id, dto.modifiedScore, dto.isAuto ?? false, {
+      correctionReason: dto.correctionReason,
+      correctionNote: dto.correctionNote,
+      finalPoints: dto.finalPoints,
+    });
   }
 
   @Get('records')

@@ -28,7 +28,7 @@ const profile = (over: Record<string, unknown> = {}) => ({
 
 const info = (over: Record<string, unknown> = {}) => ({
   profiles: [profile(), profile({ name: 'fast', model: 'qwen-vl-plus', overrides: [] })],
-  fixed: { maxRetries: 2, retryDelayMs: 800, ocrTwoPass: true, maxImageBytes: 4 * 1024 * 1024 },
+  fixed: { maxRetries: 2, retryDelayMs: 800, maxImageBytes: 4 * 1024 * 1024 },
   gold: { enabled: false, maxExamples: 4 },
   usage: [{ model: 'qwen-vl-max', total: 12, done: 11, failed: 1, avgLatencyMs: 4321 }],
   ...over,
@@ -38,8 +38,7 @@ const flagsResp = (over: Record<string, unknown> = {}) => ({
   models: ['default', 'fast'],
   visionModels: ['default', 'fast'],
   flags: [
-    { key: 'ocr_model', label: '识图模型', description: '', type: 'string', default: 'default', overrides: [] },
-    { key: 'scoring_model', label: '评分模型', description: '', type: 'string', default: 'default', overrides: [] },
+    { key: 'model_profile', label: '评分模型', description: '', type: 'string', default: 'default', overrides: [] },
   ],
   ...over,
 });
@@ -101,6 +100,6 @@ describe('管理端模型页', () => {
     );
     renderPage();
     await screen.findByText('qwen-vl-plus');
-    expect(screen.getByRole('button', { name: '保存默认分配' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '保存默认模型' })).toBeDisabled();
   });
 });

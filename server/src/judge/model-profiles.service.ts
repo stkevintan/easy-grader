@@ -51,7 +51,7 @@ export interface ProfileView {
 }
 
 /**
- * 模型池：default 是默认模型，其余名字供功能开关 ocr_model（识图）与 scoring_model（评分）按全局/组织/用户选择。
+ * 模型池：default 是默认模型，其余名字供功能开关 model_profile 按全局/组织/用户选择。
  * 每个模型 = 环境变量 MODEL_* 打底 + 控制台覆盖字段；保存时自动探测视觉能力，仅支持视觉的模型可选作识图模型。
  */
 @Injectable()

@@ -17,9 +17,10 @@ import { APP_CONFIG, AppConfig } from '../config';
 import { GradingTask, JudgeRecord } from '../entities';
 import type { SaveRubricDto, UpsertTaskDto } from './judge.dto';
 import { FlagService } from '../flags/flag.service';
+import { type CorrectionReason, type TeacherPointAdjustment } from './correction';
 import { GoldService } from './gold.service';
 import { ModelOutputError, ModelService } from './model.service';
-import { rubricBasisHash, validateRubric, type Rubric, type RubricRule } from './rubric';
+import { rubricBasisHash, scoreFromPoints, validateRubric, type Rubric, type RubricRule } from './rubric';
 import {
   GradingInfo,
   TaskInfo,
@@ -238,13 +239,10 @@ export class JudgeService {
     try {
       // 自动学习：把本题老师确认过的成绩作为评分示例，帮模型校准尺度
       const examples = await this.gold.forTask(userId, task.id, rec.id);
-      // 功能开关 ocr_model / scoring_model 分别决定识图与评分所用的模型，记在评分记录上便于对比
-      const [ocrProfile, scoringProfile] = await Promise.all([
-        this.flags.get<string>('ocr_model', userId),
-        this.flags.get<string>('scoring_model', userId),
-      ]);
-      rec.modelProfile = ocrProfile === scoringProfile ? scoringProfile : `${ocrProfile} → ${scoringProfile}`;
-      const v = await this.model.grade(task, image, sha256, rec.id, examples, { ocrProfile, scoringProfile }, ocrKeywords);
+      // 功能开关 model_profile 决定融合单阶段评分所用的多模态模型，记在评分记录上便于对比
+      const profile = await this.flags.get<string>('model_profile', userId);
+      rec.modelProfile = profile;
+      const v = await this.model.grade(task, image, sha256, rec.id, examples, profile, ocrKeywords);
       Object.assign(rec, {
         status: 'done',
         aiScore: v.score,
@@ -252,6 +250,7 @@ export class JudgeService {
         reasons: v.reasons,
         comment: v.comment,
         ocrText: v.ocrText,
+        points: v.points ?? null,
         model: v.model,
         latencyMs: Date.now() - started,
       });
@@ -275,7 +274,17 @@ export class JudgeService {
   }
 
   /** gradingId 是原版 submitScore 用的标识 */
-  async confirm(userId: number, gradingId: string, modifiedScore: number, isAuto = false) {
+  async confirm(
+    userId: number,
+    gradingId: string,
+    modifiedScore: number,
+    isAuto = false,
+    correction?: {
+      correctionReason?: CorrectionReason;
+      correctionNote?: string;
+      finalPoints?: TeacherPointAdjustment[];
+    },
+  ) {
     const r = await this.records.findOneBy({ gradingId, userId });
     if (!r || r.status !== 'done') throw new NotFoundException('评分记录不存在');
     const task = await this.taskEntity(userId, r.taskId);
@@ -284,6 +293,47 @@ export class JudgeService {
     if (isAuto) await this.flags.assertAutoAllowed(userId, r.confidence);
     r.finalScore = modifiedScore;
     r.autoSubmitted = isAuto;
+    if (isAuto) {
+      r.correctionReason = null;
+      r.correctionNote = '';
+      r.finalPoints = null;
+    } else {
+      const note = correction?.correctionNote?.trim().slice(0, 200) ?? '';
+      let pts: TeacherPointAdjustment[] | null = null;
+      if (correction?.finalPoints?.length) {
+        const confirmed = task.rubricPoints?.confirmedAt && task.rubricPoints.points?.length ? task.rubricPoints : null;
+        if (confirmed) {
+          const byId = new Map(confirmed.points.map((rp) => [rp.id, rp]));
+          const pointScores: Record<string, number> = {};
+          const normalized: TeacherPointAdjustment[] = [];
+          for (const p of correction.finalPoints) {
+            const key = p.rubric.trim().slice(0, 32);
+            const rp = byId.get(key);
+            if (!rp) throw new BadRequestException(`未知采分点：${key}`);
+            const d = Number(p.delta);
+            if (!Number.isFinite(d) || d < 0 || d > rp.score + 1e-6) {
+              throw new BadRequestException(`采分点 ${key} 分值超出范围`);
+            }
+            pointScores[rp.id] = d;
+            normalized.push({ rubric: rp.id, level: p.level, delta: d });
+          }
+          const expected = scoreFromPoints(confirmed, pointScores, task.maxScore, task.scoreStep);
+          if (Math.abs(expected - modifiedScore) > 1e-6) {
+            throw new BadRequestException('逐点得分汇总与最终分数不一致');
+          }
+          pts = normalized;
+        } else {
+          pts = correction.finalPoints.map((p) => ({
+            rubric: p.rubric.trim().slice(0, 32),
+            level: p.level,
+            delta: Math.max(Number(p.delta), 0),
+          }));
+        }
+      }
+      r.correctionReason = correction?.correctionReason ?? null;
+      r.correctionNote = note;
+      r.finalPoints = pts;
+    }
     r.confirmedAt = new Date();
     await this.records.save(r);
     return { ok: true };
@@ -352,8 +402,8 @@ export class JudgeService {
   /** 识图输入：提取题干/参考答案/评分细则图片文字（不扣阅卷次数） */
   async assistOcr(userId: number, image: string): Promise<{ text: string }> {
     this.decodeImage(image);
-    const ocrProfile = await this.flags.get<string>('ocr_model', userId);
-    return this.model.ocrDocumentImage(image, ocrProfile);
+    const profile = await this.flags.get<string>('model_profile', userId);
+    return this.model.ocrDocumentImage(image, profile);
   }
 
   /** AI 智能优化评分细则（不扣阅卷次数） */
@@ -368,8 +418,8 @@ export class JudgeService {
       rubric: string;
     },
   ): Promise<{ optimized: string }> {
-    const scoringProfile = await this.flags.get<string>('scoring_model', userId);
-    return this.model.optimizeRubric(input, scoringProfile);
+    const profile = await this.flags.get<string>('model_profile', userId);
+    return this.model.optimizeRubric(input, profile);
   }
 
   /** 提交前 AI 内容核查（不扣阅卷次数） */
@@ -377,8 +427,8 @@ export class JudgeService {
     userId: number,
     input: { subject: string; questionType?: string; fieldName: string; content: string },
   ): Promise<{ ok: boolean; reason: string; suggestion?: string }> {
-    const scoringProfile = await this.flags.get<string>('scoring_model', userId);
-    return this.model.checkQuestionContent(input, scoringProfile);
+    const profile = await this.flags.get<string>('model_profile', userId);
+    return this.model.checkQuestionContent(input, profile);
   }
 
   /** 个人用量：近 days 天每天的评分量、失败数，以及总体的平均偏差和自动提交比例 */
@@ -431,8 +481,8 @@ export class JudgeService {
     if (!hasAnyBasis) {
       throw new BadRequestException('请先填写题目、参考答案或评分标准后再生成得分要点');
     }
-    const scoringProfile = await this.flags.get<string>('scoring_model', userId);
-    const generated = await this.model.draftRubricPoints(task, scoringProfile);
+    const profile = await this.flags.get<string>('model_profile', userId);
+    const generated = await this.model.draftRubricPoints(task, profile);
     const nextVer = Math.max(task.rubricVersion ?? 0, task.rubricPoints?.version ?? 0) + 1;
     const draft: Rubric = {
       points: generated.points,
@@ -660,7 +710,7 @@ export class JudgeService {
     if (stats.total === 0) {
       throw new BadRequestException('该题还没有符合当前满分的已完成评分记录，请先批改后再生成考情分析报告');
     }
-    const profile = await this.flags.get<string>('scoring_model', userId);
+    const profile = await this.flags.get<string>('model_profile', userId);
     const report = await this.model.generateAnalyticsReport(
       {
         subject: task.subject,

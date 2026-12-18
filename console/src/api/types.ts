@@ -100,6 +100,8 @@ export interface RecordItem {
   reasons: string[];
   comment: string;
   modifiedScore: number | null;
+  correctionReason?: 'ocr_error' | 'too_lenient' | 'too_strict' | 'other' | null;
+  correctionNote?: string | null;
   isAuto: boolean;
   confidence: number;
   model: string;
@@ -286,7 +288,7 @@ export interface AdminModelProfile {
 
 export interface AdminModelInfo {
   profiles: AdminModelProfile[];
-  fixed: { maxRetries: number; retryDelayMs: number; ocrTwoPass: boolean; maxImageBytes: number };
+  fixed: { maxRetries: number; retryDelayMs: number; maxImageBytes: number };
   gold: { enabled: boolean; maxExamples: number };
   usage: { model: string; total: number; done: number; failed: number; avgLatencyMs: number }[];
 }

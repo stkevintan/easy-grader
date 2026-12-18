@@ -118,6 +118,59 @@ export interface MajorInput {
   content: string;
 }
 
+export type PointLevel = 'full' | 'partial' | 'none';
+
+export interface VerdictPoint {
+  rubric: string;
+  level: PointLevel;
+  delta: number;
+  quote: string;
+  missing?: string;
+  verified: boolean;
+}
+
+export type CorrectionReason = 'ocr_error' | 'too_lenient' | 'too_strict' | 'other';
+
+export const CORRECTION_REASON_OPTIONS: ReadonlyArray<{ value: CorrectionReason; label: string }> = [
+  { value: 'ocr_error', label: '识字错' },
+  { value: 'too_lenient', label: '给松了/套话' },
+  { value: 'too_strict', label: '扣严了' },
+  { value: 'other', label: '其他' },
+];
+
+export interface TeacherPointAdjustment {
+  rubric: string;
+  level: PointLevel;
+  delta: number;
+}
+
+export interface CorrectionPayload {
+  correctionReason?: CorrectionReason;
+  correctionNote?: string;
+  finalPoints?: TeacherPointAdjustment[];
+}
+
+export interface RubricPoint {
+  id: string;
+  label: string;
+  text: string;
+  examples: string;
+  score: number;
+  allowPartial: boolean;
+}
+
+export type RubricRule = { kind: 'sum' } | { kind: 'best'; n: number };
+
+export interface Rubric {
+  points: RubricPoint[];
+  rule: RubricRule;
+  version: number;
+  basis: string;
+  fromReference?: boolean;
+  confirmedBy: number | null;
+  confirmedAt: string | null;
+}
+
 /** 服务端下发的任务结构 */
 export interface TaskInfo {
   taskId: number;
@@ -127,6 +180,7 @@ export interface TaskInfo {
   exam: ExamInfo;
   question: QuestionInfo;
   majorInput: MajorInput;
+  rubricPoints?: Rubric | null;
 }
 
 /** 新建/更新任务时提交的结构 */
@@ -154,6 +208,11 @@ export interface GradingInfo {
   model: string;
   cached: boolean;
   balance: number;
+  /** AI 逐点判定（quote / missing / level / delta） */
+  points?: VerdictPoint[];
+  finalPoints?: TeacherPointAdjustment[] | null;
+  correctionReason?: CorrectionReason | null;
+  correctionNote?: string;
   /** 多次采样的分数；实时评分且开启多次采样时才有 */
   samples?: number[];
   scoreSpread?: number;
@@ -203,7 +262,15 @@ export type BgRequest =
       content: string;
     }
   | { cmd: 'judge.run'; taskId: number; image: string; force?: boolean; keywords?: string }
-  | { cmd: 'record.confirm'; gradingId: string; modifiedScore: number; isAuto: boolean }
+  | {
+      cmd: 'record.confirm';
+      gradingId: string;
+      modifiedScore: number;
+      isAuto: boolean;
+      correctionReason?: CorrectionReason;
+      correctionNote?: string;
+      finalPoints?: TeacherPointAdjustment[];
+    }
   | { cmd: 'image.fetch'; url: string }
   | { cmd: 'tab.capture' }
   | { cmd: 'site.list' }

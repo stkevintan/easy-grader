@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import type { GradingTask, JudgeRecord } from '../entities';
+import type { CorrectionReason, TeacherPointAdjustment } from './correction';
 import { SUBJECTS, type UpsertTaskDto } from './judge.dto';
+import type { VerdictPoint } from './model.service';
 import { rubricBasisHash, type Rubric } from './rubric';
 
 /**
@@ -67,6 +69,10 @@ export interface GradingInfo {
   model: string;
   cached: boolean;
   balance: number;
+  points?: VerdictPoint[];
+  finalPoints?: TeacherPointAdjustment[] | null;
+  correctionReason?: CorrectionReason | null;
+  correctionNote?: string;
   samples?: number[];
   scoreSpread?: number;
 }
@@ -205,6 +211,10 @@ export function toGradingInfo(
     model: r.model,
     cached,
     balance,
+    ...(r.points?.length ? { points: r.points } : {}),
+    ...(r.finalPoints?.length ? { finalPoints: r.finalPoints } : {}),
+    ...(r.correctionReason ? { correctionReason: r.correctionReason } : {}),
+    ...(r.correctionNote ? { correctionNote: r.correctionNote } : {}),
     ...extra,
   };
 }

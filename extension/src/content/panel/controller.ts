@@ -4,7 +4,7 @@
  * 只操作 store 信号，不直接改 DOM；组件只需读信号和调这里的函数。
  */
 import type { AdapterConfig } from '../../shared/adapter-config';
-import type { FlagsResult, GradingInfo, TaskImageOptions, TaskInfo } from '../../shared/protocol';
+import type { CorrectionPayload, FlagsResult, GradingInfo, TaskImageOptions, TaskInfo } from '../../shared/protocol';
 import { BgError, bg } from '../../shared/protocol';
 import { signal } from '@preact/signals';
 import { AdapterError, confirmUnchanged, fingerprint, fingerprintParts, isTransientFingerprint, readPaperInfo, readScore, rejectText, scoreInputCount, setScore, submit, typeScore, verifyScore, waitForNext, waitForNextOrReject } from '../adapter';
@@ -350,13 +350,25 @@ export async function judgeOnce(force = false, preCaptured?: string, _changeDept
  * cancel：全自动循环传入自己的 AbortSignal。老师切走模式/停止后，
  * 在每一步写分、确认、提交之前检查它，不再继续对平台产生副作用。
  */
-export async function commitScore(score: number, andNext: boolean, autoSubmitted: boolean, cancel?: AbortSignal): Promise<boolean> {
+export async function commitScore(
+  score: number,
+  andNext: boolean,
+  autoSubmitted: boolean,
+  cancel?: AbortSignal,
+  correction?: CorrectionPayload,
+): Promise<boolean> {
   if (committing.value) return false; // 同一时间只允许一次写分/提交，防止重复提交
   committing.value = true;
-  try { return await commitScoreInner(score, andNext, autoSubmitted, cancel); } finally { committing.value = false; }
+  try { return await commitScoreInner(score, andNext, autoSubmitted, cancel, correction); } finally { committing.value = false; }
 }
 
-async function commitScoreInner(score: number, andNext: boolean, autoSubmitted: boolean, cancel?: AbortSignal): Promise<boolean> {
+async function commitScoreInner(
+  score: number,
+  andNext: boolean,
+  autoSubmitted: boolean,
+  cancel?: AbortSignal,
+  correction?: CorrectionPayload,
+): Promise<boolean> {
   const cur = state.value;
   if (cur.view !== 'result') return false;
   const { task, result: r } = cur;
@@ -443,7 +455,15 @@ async function commitScoreInner(score: number, andNext: boolean, autoSubmitted: 
 
     // confirm: await and surface recoverable failure (platform score already written)
     try {
-      await bg({ cmd: 'record.confirm', gradingId: r.gradingId, modifiedScore: score, isAuto: autoSubmitted });
+      await bg({
+        cmd: 'record.confirm',
+        gradingId: r.gradingId,
+        modifiedScore: score,
+        isAuto: autoSubmitted,
+        ...(correction?.correctionReason ? { correctionReason: correction.correctionReason } : {}),
+        ...(correction?.correctionNote ? { correctionNote: correction.correctionNote } : {}),
+        ...(correction?.finalPoints?.length ? { finalPoints: correction.finalPoints } : {}),
+      });
     } catch (e) {
       console.warn('[EasyGrader] record.confirm failed:', e);
       // 全自动：服务端没确认（被开关拒绝、版本过旧、登录失效、超时、服务端错误），一律不提交。
@@ -707,12 +727,12 @@ function startAuto() {
 }
 
 /** 低置信度暂停后：老师确认这一份的分数，提交后继续循环 */
-export async function confirmAndContinue(score: number) {
+export async function confirmAndContinue(score: number, correction?: CorrectionPayload) {
   // 这次提交有自己的 AbortController：停止/切模式时 stopAuto() 会取消它，
   // 取消后不改视图、不重启循环
   const ctrl = new AbortController();
   abortController = ctrl;
-  const ok = await commitScore(score, true, false, ctrl.signal);
+  const ok = await commitScore(score, true, false, ctrl.signal, correction);
   if (abortController === ctrl) abortController = null;
   // 老师停止/切模式/关面板都会把 mode 改掉：这时什么都不做，不覆盖新的选择。
   // ctrl 也可能被 commitScore 内部失败时的 stopAuto() 中止，那属于失败，要走下面的清理。

@@ -201,7 +201,6 @@ export class AdminController {
       fixed: {
         maxRetries: this.cfg.model.maxRetries,
         retryDelayMs: this.cfg.model.retryDelayMs,
-        ocrTwoPass: this.cfg.ocr.twoPass,
         maxImageBytes: this.cfg.maxImageBytes,
       },
       gold: { enabled: this.cfg.gold.enabled, maxExamples: this.cfg.gold.maxExamples },

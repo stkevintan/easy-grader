@@ -206,7 +206,7 @@ erDiagram
 | `autoSubmitted` | BOOLEAN | 默认 `false` | 是否自动提交（对外 `isAuto`） |
 | `charged` | BOOLEAN | 默认 `false` | 是否已扣费 |
 | `model` | VARCHAR | 默认空串 | 模型名 |
-| `modelProfile` | VARCHAR | 默认 `default` | 评分时用的模型标识（来自功能开关 `ocr_model` / `scoring_model`） |
+| `modelProfile` | VARCHAR | 默认 `default` | 评分时用的模型标识（来自功能开关 `model_profile`） |
 | `latencyMs` | INTEGER | 默认 `0` | 评分耗时 |
 | `error` | TEXT | 默认空串 | 失败原因 |
 | `createdAt` | DATETIME | 自动 | 创建时间 |

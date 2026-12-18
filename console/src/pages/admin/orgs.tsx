@@ -16,7 +16,6 @@ type Modal =
 interface FlagsResp {
   models: string[];
   visionModels: string[];
-  ocrTwoPass?: boolean;
   flags: FlagDef[];
 }
 
@@ -31,14 +30,11 @@ export function AdminOrgsPage() {
   };
   const close = () => setModal(null);
 
-  const orgFlag = (orgId: number, key: 'ocr_model' | 'scoring_model') => {
-    const def = flagsQ.data?.flags.find((x) => x.key === key);
+  const orgModelFlag = (orgId: number) => {
+    const def = flagsQ.data?.flags.find((x) => x.key === 'model_profile');
     return def?.overrides.find((o) => o.scope === 'org' && o.targetId === orgId);
   };
-  const models = flagsQ.data?.models ?? ['default'];
   const visionModels = flagsQ.data?.visionModels ?? [];
-  const ocrTwoPass = flagsQ.data?.ocrTwoPass ?? true;
-  const scoringModels = ocrTwoPass ? models : visionModels;
   const flagsReady = Boolean(flagsQ.data && !flagsQ.isError);
 
   return (
@@ -47,7 +43,7 @@ export function AdminOrgsPage() {
         title="组织"
         toolbar={
           <>
-            <span className="text-xs text-slate-500">组织用来按学校/团队发邀请、单独配置识图与评分模型、设功能开关和筛选统计。组织里的人没有额外权限。</span>
+            <span className="text-xs text-slate-500">组织用来按学校/团队发邀请、单独配置评分模型、设功能开关和筛选统计。组织里的人没有额外权限。</span>
             <Button variant="primary" onClick={() => setModal({ kind: 'edit', org: null })}>新建组织</Button>
           </>
         }
@@ -62,19 +58,12 @@ export function AdminOrgsPage() {
           {
             title: '模型配置',
             render: (o) => {
-              const ocr = orgFlag(o.id, 'ocr_model');
-              const scoring = orgFlag(o.id, 'scoring_model');
+              const mp = orgModelFlag(o.id);
               return (
-                <div className="flex flex-col text-xs text-slate-600">
-                  <span>
-                    识图：{ocr ? <span className="font-mono">{String(ocr.value)}</span> : '沿用默认'}
-                    {ocr && !ocr.valid && <Tag kind="bad">已失效</Tag>}
-                  </span>
-                  <span>
-                    评分：{scoring ? <span className="font-mono">{String(scoring.value)}</span> : '沿用默认'}
-                    {scoring && !scoring.valid && <Tag kind="bad">已失效</Tag>}
-                  </span>
-                </div>
+                <span className="text-xs text-slate-600">
+                  {mp ? <span className="font-mono">{String(mp.value)}</span> : '沿用默认'}
+                  {mp && !mp.valid && <Tag kind="bad">已失效</Tag>}
+                </span>
               );
             },
           },
@@ -115,34 +104,24 @@ export function AdminOrgsPage() {
             title={`模型配置：${modal.org.name}`}
             fields={[
               {
-                name: 'ocrModel',
-                label: '识图模型（仅支持视觉）',
+                name: 'modelProfile',
+                label: '融合识图评分模型（仅支持视觉）',
                 type: 'select',
-                value: orgFlag(modal.org.id, 'ocr_model')?.valid ? String(orgFlag(modal.org.id, 'ocr_model')!.value) : '',
+                value: orgModelFlag(modal.org.id)?.valid ? String(orgModelFlag(modal.org.id)!.value) : '',
                 options: [['', '沿用全局默认'], ...visionModels.map((m): [string, string] => [m, m])],
                 hint: visionModels.length ? '只列出在「模型」页通过视觉探测的模型' : '暂无通过视觉探测的模型，请先在「模型」页探测',
-              },
-              {
-                name: 'scoringModel',
-                label: ocrTwoPass ? '评分模型（纯文本评分）' : '评分模型（单阶段需支持视觉）',
-                type: 'select',
-                value: orgFlag(modal.org.id, 'scoring_model')?.valid ? String(orgFlag(modal.org.id, 'scoring_model')!.value) : '',
-                options: [['', '沿用全局默认'], ...scoringModels.map((m): [string, string] => [m, m])],
               },
             ]}
             submitText="保存"
             onSubmit={async (v) => {
               const orgId = modal.org.id;
-              const apply = async (key: 'ocr_model' | 'scoring_model', next: string) => {
-                const cur = orgFlag(orgId, key);
-                if (next) {
-                  await api('PUT', `/api/admin/flags/${key}`, { scope: 'org', targetId: orgId, value: next });
-                } else if (cur) {
-                  await api('DELETE', `/api/admin/flags/${key}?${qs({ scope: 'org', targetId: orgId })}`);
-                }
-              };
-              await apply('ocr_model', String(v.ocrModel ?? ''));
-              await apply('scoring_model', String(v.scoringModel ?? ''));
+              const next = String(v.modelProfile ?? '');
+              const cur = orgModelFlag(orgId);
+              if (next) {
+                await api('PUT', '/api/admin/flags/model_profile', { scope: 'org', targetId: orgId, value: next });
+              } else if (cur) {
+                await api('DELETE', `/api/admin/flags/model_profile?${qs({ scope: 'org', targetId: orgId })}`);
+              }
               refresh();
             }}
             onClose={close}

@@ -381,6 +381,9 @@ async function handle(req: BgRequest, sender: Sender): Promise<unknown> {
       return api('POST', `/api/records/${encodeURIComponent(req.gradingId)}/confirm`, {
         modifiedScore: req.modifiedScore,
         isAuto: req.isAuto,
+        ...(req.correctionReason ? { correctionReason: req.correctionReason } : {}),
+        ...(req.correctionNote ? { correctionNote: req.correctionNote } : {}),
+        ...(req.finalPoints?.length ? { finalPoints: req.finalPoints } : {}),
       });
     case 'image.fetch':
       if (!sender.tab) throw new Error('只能由页面发起');

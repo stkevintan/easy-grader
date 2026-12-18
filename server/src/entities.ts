@@ -7,6 +7,8 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import type { AdapterConfig } from './adapters/adapter-config';
+import type { CorrectionReason, TeacherPointAdjustment } from './judge/correction';
+import type { VerdictPoint } from './judge/model.service';
 import type { Rubric } from './judge/rubric';
 import type { ExamInfo, MajorInput, QuestionInfo } from './judge/task-info';
 
@@ -150,11 +152,19 @@ export class JudgeRecord {
   @Column({ type: 'simple-json', nullable: true }) reasons!: string[] | null;
   @Column({ type: 'text', default: '' }) comment!: string;
   @Column({ type: 'text', default: '' }) ocrText!: string;
+  /** AI 给出的逐点判定（quote / missing / level / delta） */
+  @Column({ type: 'simple-json', nullable: true }) points!: VerdictPoint[] | null;
   @Column({ type: 'real', nullable: true }) finalScore!: number | null;
+  /** 老师在半自动复核时对各采分点的改判结果 */
+  @Column({ type: 'simple-json', nullable: true }) finalPoints!: TeacherPointAdjustment[] | null;
+  /** 老师改分的原因标签（ocr_error / too_lenient / too_strict / other） */
+  @Column({ type: 'varchar', length: 32, nullable: true }) correctionReason!: CorrectionReason | null;
+  /** 老师改分的一句话补充说明（可选） */
+  @Column({ type: 'varchar', length: 200, default: '' }) correctionNote!: string;
   @Column({ type: 'boolean', default: false }) autoSubmitted!: boolean;
   @Column({ type: 'boolean', default: false }) charged!: boolean;
   @Column({ type: 'varchar', default: '' }) model!: string;
-  /** 评分时用的模型标识（来自功能开关 ocr_model / scoring_model），用于比较不同模型的效果 */
+  /** 评分时用的模型标识（来自功能开关 model_profile），用于比较不同模型的效果 */
   @Column({ type: 'varchar', default: 'default' }) modelProfile!: string;
   @Column({ type: 'integer', default: 0 }) latencyMs!: number;
   @Column({ type: 'text', default: '' }) error!: string;
@@ -226,9 +236,9 @@ export class FeatureFlagAudit {
 }
 
 /**
- * 模型池中的一条模型配置：default 是默认模型，其余名字供功能开关 ocr_model / scoring_model 选择。
+ * 模型池中的一条模型配置：default 是默认模型，其余名字供功能开关 model_profile 选择。
  * 模型名、地址、密钥和参数都可以在控制台改；没填的字段沿用 MODEL_* 环境变量。
- * 保存时会探测视觉能力（visionOk）：通过的模型可用于「识图」与「评分」，未通过（仅文本）的模型仅可用于「评分」。
+ * 保存时会探测视觉能力（visionOk）：融合单阶段评分要求模型支持视觉（visionOk=true）。
  */
 @Entity('model_profiles')
 export class ModelProfile {
