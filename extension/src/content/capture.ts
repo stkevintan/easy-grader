@@ -54,18 +54,25 @@ export function backgroundUrl(el: Element): string | null {
   return m ? m[1] : null;
 }
 
-/** 截屏前临时隐藏扩展面板宿主并在完成后恢复，避免浮窗遮挡答卷笔迹 */
+let panelHideCount = 0;
+let savedPanelVisibility = '';
+
+/** 截屏前临时隐藏扩展面板宿主并在完成后恢复，避免浮窗遮挡答卷笔迹；支持并发截屏引用计数 */
 async function captureTabWithoutPanel(): Promise<HTMLImageElement> {
   const host = document.getElementById(PANEL_HOST_ID);
-  const prev = host?.style.visibility;
   if (host) {
+    if (panelHideCount === 0) savedPanelVisibility = host.style.visibility;
+    panelHideCount++;
     host.style.visibility = 'hidden';
     await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
   }
   try {
     return await loadImage(await bg<string>({ cmd: 'tab.capture' }));
   } finally {
-    if (host) host.style.visibility = prev ?? '';
+    if (host) {
+      panelHideCount = Math.max(0, panelHideCount - 1);
+      if (panelHideCount === 0) host.style.visibility = savedPanelVisibility;
+    }
   }
 }
 

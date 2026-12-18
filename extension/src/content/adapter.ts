@@ -166,11 +166,16 @@ export function fingerprintParts(cfg: AdapterConfig): string[] {
           return { fp: tainted ?? `${canvas.width}x${canvas.height}`, blankCanvas: false };
         }
       });
-      // 仅在存在非空白媒体图层时忽略持久空白的批注 canvas（不忽略正在加载的 img），
-      // 全部空白/加载中时保留过渡态继续等待。
+      // 仅在存在非空白媒体图层时忽略持久空白的批注 canvas（不忽略正在加载的 img）；
+      // 若框内全是空白画布，先尝试读框内 CSS 背景图（如背景图上叠了透明批注画布），再保留过渡态等待。
       const hasSettled = items.some((x) => !isTransientFingerprint(x.fp));
-      const kept = hasSettled ? items.filter((x) => !x.blankCanvas) : items;
-      return kept.map((x) => x.fp);
+      if (hasSettled) return items.filter((x) => !x.blankCanvas).map((x) => x.fp);
+      const bgUrls = Array.from(document.querySelectorAll<HTMLElement>('*'))
+        .filter((el) => el !== document.body && el !== document.documentElement && isVisible(el) && intersects(el))
+        .map((el) => backgroundUrl(el))
+        .filter((u): u is string => Boolean(u));
+      if (bgUrls.length > 0) return bgUrls;
+      return items.map((x) => x.fp);
     }
     const bgUrls = Array.from(document.querySelectorAll<HTMLElement>('*'))
       .filter((el) => el !== document.body && el !== document.documentElement && isVisible(el) && intersects(el))
