@@ -253,7 +253,7 @@ export class ModelProfilesService implements OnModuleInit {
         throw new BadRequestException(`${prefix}：${ocrProbe.error}`);
       }
       if (mainVisionNeeded) {
-        const mainProbe = await this.vision.probe(next);
+        const mainProbe = await this.vision.probe({ ...next, ocrReasoningEffort: next.reasoningEffort });
         row.visionOk = mainProbe.ok;
         row.visionError = mainProbe.error;
         row.visionCheckedAt = new Date();
@@ -292,7 +292,7 @@ export class ModelProfilesService implements OnModuleInit {
     if (!probe.ok && separateOcr) {
       probe = { ...probe, error: `识图模型探测失败：${probe.error}` };
     } else if (probe.ok && (cfg.scoreWithImage || !this.cfg.ocr.twoPass) && separateOcr) {
-      const mainProbe = await this.vision.probe(cfg);
+      const mainProbe = await this.vision.probe({ ...cfg, ocrReasoningEffort: cfg.reasoningEffort });
       if (!mainProbe.ok) {
         probe = { ...mainProbe, error: `打分模型开启了「打分阶段发图」但读图失败：${mainProbe.error}` };
       }

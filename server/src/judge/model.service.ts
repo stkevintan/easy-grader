@@ -609,7 +609,8 @@ export class ModelService implements OnModuleInit {
   /** 识图输入：把题干/参考答案/评分细则图片识别为纯文本 */
   async ocrDocumentImage(imageDataUrl: string, profile = 'default'): Promise<{ text: string }> {
     const m = this.modelFor(profile);
-    if (!this.isUsable(m)) {
+    const ocrM = resolveOcrModelConfig(m);
+    if (!this.isUsable(ocrM)) {
       if (profile !== 'default' && m !== this.profiles.config('default')) {
         throw new ServiceUnavailableException(`模型方案 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
       }
@@ -622,7 +623,6 @@ export class ModelService implements OnModuleInit {
       '2. 忽略无关水印、页码和装饰边框。',
       '3. 直接输出提取后的纯文本，不要添加任何开场白、解释或 Markdown 代码块包裹。',
     ].join('\n');
-    const ocrM = resolveOcrModelConfig(m);
     const r = await this.withRetry('识图输入', () =>
       this.requestCompletion(ocrM, imageDataUrl, prompt, ocrM.ocrReasoningEffort),
     );
