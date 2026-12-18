@@ -86,7 +86,7 @@ export function ResultView({ task, result: r }: Props) {
   const imgExpanded = useSignal(false);
   const aiPoints = r.points ?? [];
   const editedPoints = useSignal<TeacherPointAdjustment[]>(
-    aiPoints.map((p) => ({ rubric: p.rubric, level: p.level, delta: p.delta })),
+    aiPoints.map((p, idx) => ({ rubric: p.rubric.trim() || `要点${idx + 1}`, level: p.level, delta: p.delta })),
   );
   const pointsTouched = useSignal(false);
   const correctionReason = useSignal<CorrectionReason | null>(r.correctionReason ?? null);

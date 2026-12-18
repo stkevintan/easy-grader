@@ -76,11 +76,11 @@ export function migrateModelPool(db: RawDb, dbPath: string, now = new Date()): s
   const hasLegacyOcrCols =
     hasTable(db, 'model_profiles') &&
     (hasColumn(db, 'model_profiles', 'ocrModel') || hasColumn(db, 'model_profiles', 'ocrBaseUrl'));
+  if (!hasLegacyOcrCols) return null;
+
   const hasLegacyFlagRows =
     hasTable(db, 'feature_flag_overrides') &&
     !!db.prepare("SELECT 1 FROM feature_flag_overrides WHERE flagKey = 'model_profile' LIMIT 1").get();
-
-  if (!hasLegacyOcrCols && !hasLegacyFlagRows) return null;
 
   const log = new Logger('Migration');
   let backup: string | null = null;
