@@ -203,7 +203,7 @@ export class Panel {
 
   private startJudgeWatcher() {
     if (this.judgeWatcher) return;
-    this.judgeWatcher = setInterval(() => maybeAutoJudge(), 1000);
+    this.judgeWatcher = setInterval(() => maybeAutoJudge(), 200);
   }
 
   private stopJudgeWatcher() {

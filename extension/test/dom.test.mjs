@@ -341,6 +341,26 @@ test('waitForNext：答卷区域暂时消失（指纹为空）不算换卷', asy
   assert.equal(await t.adapter.waitForNext(cfg, before), false);
 });
 
+test('waitForNextOrReject：翻页时直接返回 next（不再干等拒提超时），出现拒提提示时返回 rejected', async () => {
+  const { doc, t } = page(`<img class="answer" src="http://localhost/a.png" /><div id="toast"></div>`);
+  const img = doc.querySelector('img');
+  fakeImg(img);
+  const cfg = baseCfg({ nextTimeoutMs: 3000 });
+  const before = t.adapter.fingerprintParts(cfg);
+  img.setAttribute('src', 'http://localhost/b.png');
+  const t0 = Date.now();
+  const resNext = await t.adapter.waitForNextOrReject(cfg, before, null);
+  const ms = Date.now() - t0;
+  assert.equal(resNext.kind, 'next');
+  assert.ok(ms < 700, `翻页应快速返回 next，不应干等 800ms 拒提超时，实际 ${ms}ms`);
+
+  const before2 = t.adapter.fingerprintParts(cfg);
+  setTimeout(() => { doc.getElementById('toast').textContent = '分数不能为空'; }, 60);
+  const resRej = await t.adapter.waitForNextOrReject(cfg, before2, null);
+  assert.equal(resRej.kind, 'rejected');
+  assert.equal(resRej.text, '分数不能为空');
+});
+
 test('confirmUnchanged：页面短暂重绘后恢复，视为同一份答卷', async () => {
   const { doc, t } = page(`<img class="answer" src="http://localhost/a.png" />`);
   const img = doc.querySelector('img');

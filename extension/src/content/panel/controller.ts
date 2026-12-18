@@ -7,7 +7,7 @@ import type { AdapterConfig } from '../../shared/adapter-config';
 import type { FlagsResult, GradingInfo, TaskImageOptions, TaskInfo } from '../../shared/protocol';
 import { BgError, bg } from '../../shared/protocol';
 import { signal } from '@preact/signals';
-import { AdapterError, confirmUnchanged, fingerprint, fingerprintParts, isTransientFingerprint, readPaperInfo, readScore, rejectText, scoreInputCount, setScore, submit, typeScore, verifyScore, waitForNext, waitRejectChange } from '../adapter';
+import { AdapterError, confirmUnchanged, fingerprint, fingerprintParts, isTransientFingerprint, readPaperInfo, readScore, rejectText, scoreInputCount, setScore, submit, typeScore, verifyScore, waitForNext, waitForNextOrReject } from '../adapter';
 import { captureAnswer } from '../capture';
 import { normalizeCropRect } from '../image-ops';
 import {
@@ -469,24 +469,41 @@ async function commitScoreInner(score: number, andNext: boolean, autoSubmitted: 
       state.value = { view: 'ready', task };
       return true;
     }
-    const moved = await pageMoved(400);
+    // 仅在写分+确认期间页面已经出现变化或过渡态时，才短暂等待确认是否已自动翻页；
+    // 绝大多数普通平台写分不会自动翻页，避免每次无条件空等 400ms
+    const currentParts = fingerprintParts(cfg);
+    const maybeAutoTurned = pageBefore.length > 0 && currentParts.join('|') !== pageBefore.join('|');
+    const moved = maybeAutoTurned ? await pageMoved(400) : false;
     if (cancel?.aborted) return false;
+    const triggerSemiNext = () => {
+      if (mode.value !== 'semi' || isAuto.value) return;
+      try {
+        const nextFp = fingerprint(cfg);
+        if (!isTransientFingerprint(nextFp) && nextFp !== lastFingerprint.value) {
+          judgeCandidate.value = null;
+          autoAttempted.value = nextFp;
+          void judgeOnce();
+        }
+      } catch { /* ignore */ }
+    };
     if (moved) {
       // 写分时平台已经自己提交并翻页了，不要再点一次提交按钮（会提交到下一份答卷上）
       sessionCount.value += 1;
       setNotice('ok', `已写入 ${fmt(score)} 分，平台已自动跳到下一份`);
       state.value = { view: 'ready', task };
+      triggerSemiNext();
       return true;
     }
     state.value = { view: 'waiting', task, auto: false };
     const before = pageBefore.length ? pageBefore : fingerprintParts(cfg);
     const rejectBefore = rejectText();
     await submit(cfg);
-    const rejected = await waitRejectChange(rejectBefore);
-    if (rejected) {
-      console.warn(`[EasyGrader] 平台拒绝提交：${rejected}，改用键盘输入重写`);
-      setNotice('warn', `平台提示「${rejected}」，正在重写分数…`);
-      if (cancel?.aborted) return false;
+    const outcome = await waitForNextOrReject(cfg, before, rejectBefore, cancel ?? abortController?.signal);
+    if (cancel?.aborted) return false;
+    let changed = outcome.kind === 'next';
+    if (outcome.kind === 'rejected') {
+      console.warn(`[EasyGrader] 平台拒绝提交：${outcome.text}，改用键盘输入重写`);
+      setNotice('warn', `平台提示「${outcome.text}」，正在重写分数…`);
       await typeScore(cfg, score, boxIndex);
       await new Promise<void>((res) => setTimeout(res, 150));
       if (!(await verifyScore(cfg, score, 1500, boxIndex))) {
@@ -497,10 +514,10 @@ async function commitScoreInner(score: number, andNext: boolean, autoSubmitted: 
       }
       if (cancel?.aborted) return false;
       await submit(cfg);
+      changed = await waitForNext(cfg, before, cancel ?? abortController?.signal);
+      if (cancel?.aborted) return false;
     }
     sessionCount.value += 1;
-    const changed = await waitForNext(cfg, before, cancel ?? abortController?.signal);
-    if (cancel?.aborted) return false;
     if (!changed) {
       stopAuto();
       const stillRejected = rejectText();
@@ -515,6 +532,7 @@ async function commitScoreInner(score: number, andNext: boolean, autoSubmitted: 
     }
     setNotice('ok', `已提交 ${fmt(score)} 分，已切换到下一份`);
     state.value = { view: 'ready', task };
+    triggerSemiNext();
     return true;
   } catch (e) {
     if (cancel?.aborted) return false; // 已被停止：不再改视图，免得覆盖新的结果
@@ -787,7 +805,7 @@ export async function runAuto() {
   }
 }
 
-/** 轮询检测新答卷（每秒调一次） */
+/** 轮询检测新答卷（每 200ms 调一次） */
 export function maybeAutoJudge() {
   if (mode.value !== 'semi') return;
   const cur = state.value;
@@ -805,7 +823,7 @@ export function maybeAutoJudge() {
     judgeCandidate.value = { fp, at: now };
     return;
   }
-  if (now - judgeCandidate.value.at < 700) return;
+  if (now - judgeCandidate.value.at < 250) return;
   judgeCandidate.value = null;
   autoAttempted.value = fp;
   void judgeOnce();
