@@ -103,7 +103,13 @@ export class ModelProfilesService implements OnModuleInit {
   /** 某个方案实际生效的模型配置 */
   config(name = 'default'): ModelConfig {
     const out: ModelConfig = { ...this.cfg.model };
-    if (name !== 'default' && Object.hasOwn(this.cfg.modelProfiles, name)) Object.assign(out, this.cfg.modelProfiles[name]);
+    // 全局 MODEL_OCR_* 只作用于 default，不跨方案泄漏给其他命名方案
+    if (name !== 'default') {
+      out.ocrModel = '';
+      out.ocrBaseUrl = '';
+      out.ocrApiKey = '';
+      if (Object.hasOwn(this.cfg.modelProfiles, name)) Object.assign(out, this.cfg.modelProfiles[name]);
+    }
     const row = this.rows.get(name);
     if (row) {
       if (row.model) out.name = row.model;
@@ -187,13 +193,13 @@ export class ModelProfilesService implements OnModuleInit {
       const inherited = (name !== 'default' ? this.cfg.modelProfiles[name]?.apiKey : '') || this.cfg.model.apiKey;
       next.apiKey = patch.apiKey === '' ? inherited : patch.apiKey.trim();
     }
-    const envOcrModel = ((name !== 'default' ? this.cfg.modelProfiles[name]?.ocrModel : undefined) ?? this.cfg.model.ocrModel ?? '').trim();
-    const envOcrBaseUrl = ((name !== 'default' ? this.cfg.modelProfiles[name]?.ocrBaseUrl : undefined) ?? this.cfg.model.ocrBaseUrl ?? '').trim().replace(/\/+$/, '');
-    const envOcrApiKey = ((name !== 'default' ? this.cfg.modelProfiles[name]?.ocrApiKey : undefined) ?? this.cfg.model.ocrApiKey ?? '').trim();
+    const envOcrModel = (name === 'default' ? this.cfg.model.ocrModel : this.cfg.modelProfiles[name]?.ocrModel) ?? '';
+    const envOcrBaseUrl = ((name === 'default' ? this.cfg.model.ocrBaseUrl : this.cfg.modelProfiles[name]?.ocrBaseUrl) ?? '').trim().replace(/\/+$/, '');
+    const envOcrApiKey = ((name === 'default' ? this.cfg.model.ocrApiKey : this.cfg.modelProfiles[name]?.ocrApiKey) ?? '').trim();
     if (patch.ocrModel !== undefined) next.ocrModel = patch.ocrModel.trim();
     if (patch.ocrBaseUrl !== undefined) next.ocrBaseUrl = patch.ocrBaseUrl.trim().replace(/\/+$/, '');
     if (patch.ocrApiKey !== undefined) {
-      next.ocrApiKey = patch.ocrApiKey === '' ? envOcrApiKey : patch.ocrApiKey.trim();
+      next.ocrApiKey = patch.ocrApiKey.trim();
     }
     if (patch.temperature !== undefined) next.temperature = patch.temperature;
     if (patch.maxTokens !== undefined) next.maxTokens = patch.maxTokens;
@@ -266,9 +272,9 @@ export class ModelProfilesService implements OnModuleInit {
     if (patch.model !== undefined) row.model = next.name;
     if (patch.baseUrl !== undefined) row.baseUrl = next.baseUrl;
     if (patch.apiKey !== undefined) row.apiKey = patch.apiKey === '' ? null : next.apiKey;
-    if (patch.ocrModel !== undefined) row.ocrModel = next.ocrModel === '' && !envOcrModel ? null : (next.ocrModel ?? '');
+    if (patch.ocrModel !== undefined) row.ocrModel = next.ocrModel === '' && !envOcrModel.trim() ? null : (next.ocrModel ?? '');
     if (patch.ocrBaseUrl !== undefined) row.ocrBaseUrl = next.ocrBaseUrl === '' && !envOcrBaseUrl ? null : (next.ocrBaseUrl ?? '');
-    if (patch.ocrApiKey !== undefined) row.ocrApiKey = patch.ocrApiKey === '' ? null : (next.ocrApiKey ?? null);
+    if (patch.ocrApiKey !== undefined) row.ocrApiKey = next.ocrApiKey === '' && !envOcrApiKey ? null : (next.ocrApiKey ?? '');
     if (patch.temperature !== undefined) row.temperature = patch.temperature;
     if (patch.maxTokens !== undefined) row.maxTokens = patch.maxTokens;
     if (patch.reasoningEffort !== undefined) row.reasoningEffort = patch.reasoningEffort;

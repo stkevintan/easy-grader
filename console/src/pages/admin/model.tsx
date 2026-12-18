@@ -76,7 +76,7 @@ function fieldsFor(p: AdminModelProfile | null): DialogField[] {
       value: '',
       maxLength: 400,
       placeholder: p?.ocrApiKeyConfigured ? '已单独配置，留空保持原值' : '留空沿用主模型 API Key',
-      hint: '只写不读；留空表示不改，填 - 可以清掉、退回主模型或环境变量',
+      hint: '只写不读；留空表示不改，填 - 可清空并沿用主模型 API Key',
     },
     { name: 'temperature', label: '温度（0–2）', type: 'number', value: p?.params.temperature ?? 0.1, min: 0, max: 2, step: 0.1 },
     { name: 'timeoutMs', label: '超时（毫秒，最多 120000）', type: 'number', value: p?.params.timeoutMs ?? 60000, min: 1000, max: 120000 },

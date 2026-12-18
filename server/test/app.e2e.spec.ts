@@ -691,7 +691,8 @@ describe('OpenAI 兼容模型接入', () => {
         seen.push({ url: req.url, auth: req.headers.authorization, body: parsed });
         setTimeout(() => {
           if (res.destroyed) return;
-          const content = String(parsed.messages[0].content[0].text);
+          const rawContent = parsed.messages[0].content;
+          const content = typeof rawContent === 'string' ? rawContent : String(rawContent[0].text);
           const isOcr = content.includes('逐字转录');
           res.writeHead(status, { 'content-type': 'application/json' });
           res.end(
@@ -814,12 +815,12 @@ describe('OpenAI 兼容模型接入', () => {
     expect(ocrCall.body.messages[0].content[0].text).not.toContain('【评分标准】');
     expect(ocrCall.body.messages[0].content[1]).toEqual({ type: 'image_url', image_url: { url: img } });
 
-    // 第二次请求拿固定转录 + 评分标准打分；SCORE_WITH_IMAGE=false 时不带图片
+    // 第二次请求拿固定转录 + 评分标准打分；SCORE_WITH_IMAGE=false 时不带图片，content 为纯字符串以兼容纯文本模型
     const call = seen[1];
-    expect(call.body.messages[0].content[0].text).toContain('满分：6 分');
-    expect(call.body.messages[0].content[0].text).toContain('作者思念外婆');
-    expect(call.body.messages[0].content[0].text).not.toContain('先逐字识别答卷内容');
-    expect(call.body.messages[0].content).toHaveLength(1);
+    expect(typeof call.body.messages[0].content).toBe('string');
+    expect(call.body.messages[0].content).toContain('满分：6 分');
+    expect(call.body.messages[0].content).toContain('作者思念外婆');
+    expect(call.body.messages[0].content).not.toContain('先逐字识别答卷内容');
 
     // 上游 500：可重试，默认重试 2 次（共 3 次请求）后返回 503，退还次数
     status = 500;
@@ -873,7 +874,7 @@ describe('OpenAI 兼容模型接入', () => {
     ocrReply = '答案乙：种业振兴行动';
     reply = '```json\n{"score": 2, "confidence": 0.8, "ocr_text": "答案乙", "reasons": [], "comment": ""}\n```';
     const b = await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('gb') }).expect(200);
-    const promptB = seen[seen.length - 1].body.messages[0].content[0].text as string;
+    const promptB = seen[seen.length - 1].body.messages[0].content as string;
     expect(promptB).toContain('【老师已确认的评分示例】');
     expect(promptB).toContain('示例1（5 分）：答案甲');
     // 答案乙只作为当前答卷的转录出现一次，没有被当成示例
@@ -884,7 +885,7 @@ describe('OpenAI 兼容模型接入', () => {
     ocrReply = '答案丙：数字农业建设';
     reply = '```json\n{"score": 1, "confidence": 0.8, "ocr_text": "答案丙", "reasons": [], "comment": ""}\n```';
     await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('gc') }).expect(200);
-    const promptC = seen[seen.length - 1].body.messages[0].content[0].text as string;
+    const promptC = seen[seen.length - 1].body.messages[0].content as string;
     expect(promptC).toContain('示例1（5 分）：答案甲');
     expect(promptC).not.toContain('答案乙');
 

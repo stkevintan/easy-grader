@@ -533,10 +533,12 @@ export class ModelService implements OnModuleInit {
           messages: [
             {
               role: 'user',
-              content: [
-                { type: 'text', text: prompt },
-                ...(imageDataUrl ? [{ type: 'image_url', image_url: { url: imageDataUrl } }] : []),
-              ],
+              content: imageDataUrl
+                ? [
+                    { type: 'text', text: prompt },
+                    { type: 'image_url', image_url: { url: imageDataUrl } },
+                  ]
+                : prompt,
             },
           ],
         }),
