@@ -39,6 +39,7 @@ if (!libOnly) {
       main: 'src/main.ts',
       'preload-content': 'src/preload-content.ts',
       'preload-toolbar': 'src/preload-toolbar.ts',
+      'preload-login': 'src/preload-login.ts',
     },
     bundle: true,
     platform: 'node',
@@ -52,4 +53,5 @@ if (!libOnly) {
   });
 
   copyFileSync(resolve(root, 'src/toolbar.html'), resolve(dist, 'toolbar.html'));
+  copyFileSync(resolve(root, 'src/login.html'), resolve(dist, 'login.html'));
 }

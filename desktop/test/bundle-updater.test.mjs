@@ -13,9 +13,9 @@ function sha256(text) {
 
 function makeMockFetch(routes) {
   const calls = [];
-  const fetchImpl = async (url) => {
+  const fetchImpl = async (url, init) => {
     const key = String(url);
-    calls.push(key);
+    calls.push({ url: key, redirect: init?.redirect });
     const handler = routes[key];
     if (!handler) {
       return new Response('Not Found', { status: 404 });
@@ -25,12 +25,14 @@ function makeMockFetch(routes) {
   return { fetchImpl, calls };
 }
 
-test('resolveServerOrigin enforces HTTPS in production and allows localhost in dev', () => {
+test('resolveServerOrigin pins PROD_SERVER_URL in production and allows custom/localhost only in dev', () => {
   assert.equal(resolveServerOrigin('https://grader.flyfly.top/some/path'), 'https://grader.flyfly.top');
-  assert.throws(() => resolveServerOrigin('http://grader.flyfly.top'), /HTTPS/);
-  assert.throws(() => resolveServerOrigin('http://127.0.0.1:3000', false), /HTTPS/);
+  assert.throws(() => resolveServerOrigin('https://other.example.com'), /官方服务端/);
+  assert.throws(() => resolveServerOrigin('http://grader.flyfly.top'), /官方服务端/);
+  assert.throws(() => resolveServerOrigin('http://127.0.0.1:3000', false), /官方服务端/);
   assert.equal(resolveServerOrigin('http://127.0.0.1:3000', true), 'http://127.0.0.1:3000');
   assert.equal(resolveServerOrigin('http://localhost:3000', true), 'http://localhost:3000');
+  assert.equal(resolveServerOrigin('https://staging.example.com', true), 'https://staging.example.com');
   assert.throws(() => resolveServerOrigin('http://evil.example.com', true), /HTTPS/);
 });
 
@@ -102,6 +104,7 @@ test('BundleUpdater downloads, verifies sha256, caches, and falls back on tamper
     assert.equal(res1.bundle?.insertCode, insertV1);
     assert.equal(res1.bundle?.contentCode, contentV1);
     assert.equal(mock1.calls.length, 3);
+    assert.ok(mock1.calls.every((c) => c.redirect === 'error'));
 
     // Second check with same manifest should reuse local cache without re-downloading scripts
     const res2 = await updater1.checkAndUpdate();

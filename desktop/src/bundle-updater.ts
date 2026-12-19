@@ -45,6 +45,41 @@ function sha256Hex(buf: Buffer | string): string {
   return createHash('sha256').update(buf).digest('hex');
 }
 
+async function readScriptBytesWithLimit(res: Response, name: string, maxBytes: number): Promise<Buffer> {
+  const cl = Number(res.headers.get('content-length'));
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    throw new Error(`${name} 文件大小超过上限（${cl} 字节）`);
+  }
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > maxBytes) {
+      throw new Error(`${name} 文件大小异常（${buf.byteLength} 字节）`);
+    }
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`${name} 文件大小超过上限（>${maxBytes} 字节）`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (total === 0) {
+    throw new Error(`${name} 文件为空`);
+  }
+  return Buffer.concat(chunks, total);
+}
+
 function computeBundleKey(version: string, hashes: Record<BundleFileName, string>): string {
   const safeVer = version.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 32) || 'unknown';
   const combined = sha256Hex(`${hashes['insert.js']}:${hashes['content.js']}`).slice(0, 12);
@@ -170,6 +205,7 @@ export class BundleUpdater {
     try {
       const manifestRes = await this.fetchImpl(`${this.serverOrigin}/client/manifest.json`, {
         headers: { 'cache-control': 'no-cache' },
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!manifestRes.ok) {
@@ -194,15 +230,13 @@ export class BundleUpdater {
         const entry = manifest.files[name];
         const res = await this.fetchImpl(entry.url, {
           headers: { 'cache-control': 'no-cache' },
+          redirect: 'error',
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!res.ok) {
           throw new Error(`下载 ${name} 失败（HTTP ${res.status}）`);
         }
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.byteLength === 0 || buf.byteLength > MAX_SCRIPT_BYTES) {
-          throw new Error(`${name} 文件大小异常（${buf.byteLength} 字节）`);
-        }
+        const buf = await readScriptBytesWithLimit(res, name, MAX_SCRIPT_BYTES);
         const actualHash = sha256Hex(buf);
         if (actualHash !== entry.sha256) {
           throw new Error(`${name} sha256 校验失败，已拒绝加载`);

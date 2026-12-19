@@ -5,6 +5,7 @@ export interface ToolbarState {
   canGoBack: boolean;
   canGoForward: boolean;
   loading: boolean;
+  username: string | null;
   bundleVersion: string | null;
   bundleStatus: string;
   quickSites: Array<{ label: string; url: string }>;
@@ -17,6 +18,8 @@ const api = {
   forward: (): Promise<void> => ipcRenderer.invoke('eg:toolbar:forward'),
   reload: (): Promise<void> => ipcRenderer.invoke('eg:toolbar:reload'),
   togglePanel: (): Promise<void> => ipcRenderer.invoke('eg:toolbar:toggle-panel'),
+  openLogin: (): Promise<void> => ipcRenderer.invoke('eg:toolbar:open-login'),
+  logout: (): Promise<void> => ipcRenderer.invoke('eg:toolbar:logout'),
   checkUpdate: (): Promise<void> => ipcRenderer.invoke('eg:toolbar:check-update'),
   onState: (cb: (state: ToolbarState) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, state: ToolbarState) => cb(state);

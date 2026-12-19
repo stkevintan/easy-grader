@@ -1,4 +1,4 @@
-import { app, BaseWindow, ipcMain, session, shell, WebContentsView } from 'electron';
+import { app, BaseWindow, BrowserWindow, ipcMain, session, shell, WebContentsView } from 'electron';
 import { join } from 'node:path';
 import type { BgRequest } from '../../extension/src/shared/protocol';
 import { DesktopBgHandler } from './bg-handler';
@@ -21,6 +21,7 @@ const serverOrigin = resolveServerOrigin(process.env.EG_SERVER_URL, allowInsecur
 let mainWindow: BaseWindow | null = null;
 let toolbarView: WebContentsView | null = null;
 let pageView: WebContentsView | null = null;
+let loginWindow: BrowserWindow | null = null;
 let activeBundle: LoadedBundle | null = null;
 let bundleStatus = '检查更新中…';
 let updater: BundleUpdater;
@@ -29,11 +30,13 @@ let bgHandler: DesktopBgHandler;
 
 function currentToolbarState(): ToolbarState {
   const wc = pageView?.webContents;
+  const user = store?.get().user;
   return {
     url: wc ? wc.getURL() : '',
     canGoBack: wc ? wc.navigationHistory.canGoBack() : false,
     canGoForward: wc ? wc.navigationHistory.canGoForward() : false,
     loading: wc ? wc.isLoading() : false,
+    username: user?.username ?? null,
     bundleVersion: activeBundle?.version ?? null,
     bundleStatus,
     quickSites: QUICK_SITES.map((s) => ({ ...s })),
@@ -98,6 +101,34 @@ async function syncRemoteBundle(reloadIfUpdated: boolean): Promise<void> {
     bundleStatus = res.error ? `更新失败：${res.error}` : '未加载脚本';
   }
   pushToolbarState();
+}
+
+function openLoginWindow(): void {
+  if (loginWindow && !loginWindow.isDestroyed()) {
+    loginWindow.focus();
+    return;
+  }
+  loginWindow = new BrowserWindow({
+    width: 360,
+    height: 290,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    parent: mainWindow ?? undefined,
+    modal: Boolean(mainWindow),
+    title: '登录 Easy Grader',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, 'preload-login.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  loginWindow.on('closed', () => {
+    loginWindow = null;
+  });
+  void loginWindow.loadFile(join(__dirname, 'login.html'));
 }
 
 function createWindow(): void {
@@ -169,9 +200,13 @@ function createWindow(): void {
   layoutViews();
   mainWindow.on('resize', layoutViews);
   mainWindow.on('closed', () => {
+    if (loginWindow && !loginWindow.isDestroyed()) loginWindow.close();
+    if (toolbarView && !toolbarView.webContents.isDestroyed()) toolbarView.webContents.close();
+    if (pageView && !pageView.webContents.isDestroyed()) pageView.webContents.close();
     mainWindow = null;
     toolbarView = null;
     pageView = null;
+    loginWindow = null;
   });
 
   const wc = pageView.webContents;
@@ -202,12 +237,19 @@ function createWindow(): void {
   void toolbarView.webContents.loadFile(join(__dirname, 'toolbar.html'));
   const startUrl = normalizeNavigationUrl(store.get().lastUrl || '') || DEFAULT_HOME_URL;
   void wc.loadURL(startUrl);
-  void syncRemoteBundle(false);
+  // 启动检查发现新版本时自动刷新页面，确保不是继续运行已初始化的旧面板
+  void syncRemoteBundle(true);
 }
 
 function assertToolbarSender(event: Electron.IpcMainInvokeEvent): void {
   if (!toolbarView || event.sender !== toolbarView.webContents) {
     throw new Error('仅允许工具栏发起此操作');
+  }
+}
+
+function assertLoginSender(event: Electron.IpcMainInvokeEvent): void {
+  if (!loginWindow || event.sender !== loginWindow.webContents) {
+    throw new Error('仅允许登录窗口发起此操作');
   }
 }
 
@@ -258,6 +300,39 @@ function registerIpc(): void {
       await injectCurrentBundle();
     }
     pageView.webContents.send('eg:tab-cmd', { cmd: 'panel.toggle' });
+  });
+  ipcMain.handle('eg:toolbar:open-login', (event) => {
+    assertToolbarSender(event);
+    openLoginWindow();
+  });
+  ipcMain.handle('eg:toolbar:logout', async (event) => {
+    assertToolbarSender(event);
+    await bgHandler.invoke({ cmd: 'auth.logout' });
+    pushToolbarState();
+    if (pageView && !pageView.webContents.isDestroyed()) {
+      pageView.webContents.reload();
+    }
+  });
+  ipcMain.handle('eg:login:submit', async (event, creds: { username: string; password: string }) => {
+    assertLoginSender(event);
+    const res = await bgHandler.invoke({
+      cmd: 'auth.login',
+      username: creds?.username || '',
+      password: creds?.password || '',
+    });
+    if (res.ok) {
+      if (loginWindow && !loginWindow.isDestroyed()) loginWindow.close();
+      pushToolbarState();
+      if (pageView && !pageView.webContents.isDestroyed()) {
+        pageView.webContents.reload();
+      }
+      return { ok: true };
+    }
+    return { ok: false, error: res.error };
+  });
+  ipcMain.handle('eg:login:cancel', (event) => {
+    assertLoginSender(event);
+    if (loginWindow && !loginWindow.isDestroyed()) loginWindow.close();
   });
   ipcMain.handle('eg:toolbar:check-update', async (event) => {
     assertToolbarSender(event);

@@ -103,6 +103,7 @@
         <input id="urlInput" type="text" placeholder="输入阅卷平台网址，按回车打开…" autocomplete="off" />
       </form>
       <div id="quickSites" class="quick"></div>
+      <button id="authBtn" title="登录或退出 Easy Grader 账号">登录</button>
       <button id="togglePanel" class="primary" title="打开或收起悬浮阅卷面板">阅卷面板</button>
       <span id="bundleStatus" class="badge">加载中…</span>
       <button id="checkUpdate" title="从服务端检查最新阅卷脚本">热更新</button>
@@ -115,11 +116,13 @@
       const urlForm = document.getElementById('urlForm');
       const urlInput = document.getElementById('urlInput');
       const quickEl = document.getElementById('quickSites');
+      const authBtn = document.getElementById('authBtn');
       const toggleBtn = document.getElementById('togglePanel');
       const statusEl = document.getElementById('bundleStatus');
       const updateBtn = document.getElementById('checkUpdate');
 
       let quickRendered = false;
+      let currentUser = null;
 
       function render(state) {
         if (!state) return;
@@ -129,6 +132,8 @@
         if (document.activeElement !== urlInput && state.url) {
           urlInput.value = state.url;
         }
+        currentUser = state.username || null;
+        authBtn.textContent = currentUser ? `${currentUser} · 退出` : '登录';
         statusEl.textContent = state.bundleStatus || (state.bundleVersion ? `v${state.bundleVersion}` : '未加载');
 
         if (!quickRendered && Array.isArray(state.quickSites)) {
@@ -147,6 +152,10 @@
       backBtn.addEventListener('click', () => api.back());
       forwardBtn.addEventListener('click', () => api.forward());
       reloadBtn.addEventListener('click', () => api.reload());
+      authBtn.addEventListener('click', () => {
+        if (currentUser) api.logout();
+        else api.openLogin();
+      });
       toggleBtn.addEventListener('click', () => api.togglePanel());
       updateBtn.addEventListener('click', () => api.checkUpdate());
       urlForm.addEventListener('submit', (e) => {
