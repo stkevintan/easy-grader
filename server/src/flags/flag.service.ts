@@ -58,7 +58,7 @@ export class FlagService {
   ) {}
 
   get validateContext(): FlagValidateContext {
-    return { models: this.profiles.names(), visionModels: this.profiles.visionNames() };
+    return { models: this.profiles.names(), visionModels: this.profiles.visionNames(), ocrTwoPass: this.cfg.ocr.twoPass };
   }
 
   private async rows(): Promise<FeatureFlagOverride[]> {
@@ -161,6 +161,7 @@ export class FlagService {
     return {
       models: ctx.models,
       visionModels: ctx.visionModels,
+      ocrTwoPass: ctx.ocrTwoPass,
       flags: FLAG_DEFINITIONS.map((d) => ({
         key: d.key,
         type: d.type,

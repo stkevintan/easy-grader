@@ -1,4 +1,4 @@
-import { buildPrompt, parseVerdict, PROMPT_VERSION } from '../src/judge/model.service';
+import { buildOcrPrompt, buildPrompt, parseVerdict, PROMPT_VERSION } from '../src/judge/model.service';
 import { formatGoldExample, pickGoldExamples } from '../src/judge/gold.service';
 import type { Rubric } from '../src/judge/rubric';
 
@@ -15,9 +15,15 @@ const makeConfirmedRubric = (rule: Rubric['rule'] = { kind: 'sum' }): Rubric => 
   confirmedAt: '2026-12-18T00:00:00.000Z',
 });
 
-describe('融合识图评分与防放水机制 (PROMPT_VERSION 7)', () => {
-  it('buildPrompt 使用融合单次调用：ocr_text 排在 points 前、禁止纠正错别字，并仅在 confirmedAt 存在时注入结构化采分点', () => {
-    expect(PROMPT_VERSION).toBe(7);
+describe('两阶段阅卷防放水机制 (PROMPT_VERSION 8)', () => {
+  it('buildOcrPrompt 明确禁止自动纠正学生错别字', () => {
+    const prompt = buildOcrPrompt();
+    expect(prompt).toContain('错别字');
+    expect(prompt).toContain('严禁自动纠正');
+  });
+
+  it('buildPrompt 使用零基举证、先挑刺后定档顺序、精简 JSON 提示，并仅在 confirmedAt 存在时注入结构化采分点', () => {
+    expect(PROMPT_VERSION).toBe(8);
     const baseTask = {
       subject: '语文',
       maxScore: 4,
@@ -31,22 +37,18 @@ describe('融合识图评分与防放水机制 (PROMPT_VERSION 7)', () => {
       rubricPoints: { ...makeConfirmedRubric({ kind: 'best', n: 2 }), confirmedAt: null },
     } as unknown as Parameters<typeof buildPrompt>[0];
 
-    const unconfirmedPrompt = buildPrompt(baseTask, []);
+    const unconfirmedPrompt = buildPrompt(baseTask, [], '学生作答');
     expect(unconfirmedPrompt).not.toContain('【已确认的结构化采分点');
-    expect(unconfirmedPrompt).toContain('错别字');
     expect(unconfirmedPrompt).toContain('零基默认 0 分');
     expect(unconfirmedPrompt).toContain('先挑刺，再定档');
     expect(unconfirmedPrompt).toContain('严打空泛套话');
-    // 融合模式：JSON 示例中 ocr_text 必须先于 points，且 quote → missing → level → delta 严格按逆向锚定顺序排列
-    const oIdx = unconfirmedPrompt.indexOf('"ocr_text"');
-    const pIdx = unconfirmedPrompt.indexOf('"points"');
+    expect(unconfirmedPrompt).toContain('满分填空串');
+    // JSON 示例中 quote → missing → level → delta 严格按逆向锚定顺序排列
     const qIdx = unconfirmedPrompt.indexOf('"quote"');
     const mIdx = unconfirmedPrompt.indexOf('"missing"');
     const lIdx = unconfirmedPrompt.indexOf('"level"');
     const dIdx = unconfirmedPrompt.indexOf('"delta"');
-    expect(oIdx).toBeGreaterThan(-1);
-    expect(oIdx).toBeLessThan(pIdx);
-    expect(pIdx).toBeLessThan(qIdx);
+    expect(qIdx).toBeGreaterThan(-1);
     expect(qIdx).toBeLessThan(mIdx);
     expect(mIdx).toBeLessThan(lIdx);
     expect(lIdx).toBeLessThan(dIdx);
@@ -55,31 +57,11 @@ describe('融合识图评分与防放水机制 (PROMPT_VERSION 7)', () => {
       ...baseTask,
       rubricPoints: makeConfirmedRubric({ kind: 'best', n: 2 }),
     } as unknown as Parameters<typeof buildPrompt>[0];
-    const confirmedPrompt = buildPrompt(confirmedTask, []);
+    const confirmedPrompt = buildPrompt(confirmedTask, [], '学生作答');
     expect(confirmedPrompt).toContain('【已确认的结构化采分点');
     expect(confirmedPrompt).toContain('p1（①，满分 2 分，可给 partial 部分分）');
     expect(confirmedPrompt).toContain('p2（②，满分 2 分，不可给部分分，仅能判 none 或 full）');
     expect(confirmedPrompt).toContain('取得分最高的 2 个要点计分');
-  });
-
-  it('融合模式下 requireOcr=true 时，模型缺失或返回非字符串 ocr_text 必须报错，防止绕过原文引用校验', () => {
-    const task = { maxScore: 4, scoreStep: 1 };
-    const noOcr = JSON.stringify({
-      points: [{ rubric: '要点1', quote: '任意编造原文', missing: '无', level: 'full', delta: 4 }],
-      confidence: 0.95,
-      reasons: ['答对'],
-      comment: '好',
-    });
-    expect(() => parseVerdict(noOcr, task, 'qwen4-max', '', true)).toThrow('ocr_text');
-
-    const badOcrType = JSON.stringify({
-      ocr_text: 12345,
-      points: [{ rubric: '要点1', quote: '任意编造原文', missing: '无', level: 'full', delta: 4 }],
-      confidence: 0.95,
-      reasons: ['答对'],
-      comment: '好',
-    });
-    expect(() => parseVerdict(badOcrType, task, 'qwen4-max', '', true)).toThrow('ocr_text');
   });
 
   it('parseVerdict 在已确认 rubricPoints 下按 level 硬算分，防超额加分、重复计分与非法部分分', () => {
@@ -205,15 +187,44 @@ describe('融合识图评分与防放水机制 (PROMPT_VERSION 7)', () => {
     expect(pickGoldExamples(rows, 4).map((x) => x.recordId)).toEqual([11, 12, 13, 14]);
   });
 
-  it('parseVerdict 在融合模式下遇到空白 ocr_text 强制归零分且低置信度', () => {
+  it('单阶段模式（OCR_TWO_PASS=false, requireOcr=true）缺失 ocr_text 报错，空白 ocr_text 直接归零分低置信度', () => {
     const task = { maxScore: 6, scoreStep: 1, rubricPoints: makeConfirmedRubric({ kind: 'sum' }) };
-    const v = parseVerdict(
-      JSON.stringify({ ocr_text: '（空白）', points: [], score: 6, confidence: 0.9, reasons: [] }),
+    const noOcr = JSON.stringify({
+      points: [{ rubric: 'p1', quote: '任意编造原文', missing: '', level: 'full', delta: 2 }],
+      confidence: 0.95,
+      reasons: ['答对'],
+      comment: '好',
+    });
+    expect(() => parseVerdict(noOcr, task, 'qwen4-max', '', true)).toThrow('ocr_text');
+
+    const blank = parseVerdict(
+      JSON.stringify({ ocr_text: '（空白）', points: [], confidence: 0.9, reasons: [], comment: '空白' }),
       task,
       'qwen4-max',
+      '',
+      true,
     );
-    expect(v.score).toBe(0);
-    expect(v.confidence).toBeLessThanOrEqual(0.3);
-    expect(v.ocrText).toBe('（空白）');
+    expect(blank.score).toBe(0);
+    expect(blank.confidence).toBeLessThanOrEqual(0.3);
+    expect(blank.ocrText).toBe('（空白）');
+
+    const singlePassPrompt = buildPrompt(
+      {
+        subject: '语文',
+        maxScore: 6,
+        scoreStep: 1,
+        questionType: '简答',
+        questionText: '题干',
+        referenceAnswer: '',
+        rubric: '标准',
+        question: { type: '简答', content: { score: 6 } },
+        majorInput: null,
+      } as unknown as Parameters<typeof buildPrompt>[0],
+      [],
+      undefined,
+      '种业振兴, 关键核心技术',
+    );
+    expect(singlePassPrompt).toContain('【识图辅助词');
+    expect(singlePassPrompt).toContain('种业振兴, 关键核心技术');
   });
 });

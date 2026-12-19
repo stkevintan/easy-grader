@@ -511,7 +511,7 @@
 | `GET /api/admin/flags/evaluate/:userId` | 某个用户每个开关的最终取值和来源：`{ key: { value, source, targetId? } }` |
 | `GET /api/admin/flags-audit?key=&page=&pageSize=` | 修改记录，新的在前 |
 
-`scope`：`global`（替代默认值）、`rollout`（按比例，需 `percent` 0–100）、`org`（`targetId` 为组织 id）、`user`（`targetId` 为用户 id）。`value` 的类型必须和开关定义一致，并通过开关自己的校验（比如 `model_profile` 只能是已通过视觉探测的模型）。
+`scope`：`global`（替代默认值）、`rollout`（按比例，需 `percent` 0–100）、`org`（`targetId` 为组织 id）、`user`（`targetId` 为用户 id）。`value` 的类型必须和开关定义一致，并通过开关自己的校验（比如 `ocr_model` 只能是已通过视觉探测的模型，`scoring_model` 只能是模型池中已配置的模型）。
 
 ### 适配预设
 

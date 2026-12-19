@@ -31,9 +31,13 @@ export interface AppConfig {
   };
   /**
    * 额外的模型配置（MODEL_PROFILES，JSON）：名字 → 覆盖 model 里的字段。
-   * 功能开关 model_profile 决定每个用户或组织用哪个多模态模型；default 就是上面的 model。
+   * 功能开关 ocr_model / scoring_model 分别决定每个用户或组织识图、评分用哪个模型；default 就是上面的 model。
    */
   modelProfiles: Record<string, Partial<ModelConfig>>;
+  /** 两阶段评分：先识图提取答卷文字，再拿这份文字 + 评分标准纯文本评分 */
+  ocr: {
+    twoPass: boolean;
+  };
   maxImageBytes: number;
   /** 把每次评分的题目、图片、模型原始输出（含思考过程）保存到本地，用于离线评测 */
   saveTraces: boolean;
@@ -132,6 +136,14 @@ const bool = (v: string | undefined, d: boolean) =>
   v === undefined || v === '' ? d : ['1', 'true', 'yes', 'on'].includes(v.toLowerCase());
 
 /**
+ * DashScope / Qwen 思考模型常忽略 OpenAI 的 reasoning_effort="none"，
+ * 需要同时发送 enable_thinking: false 才能真正关闭思考链；非 Qwen/DashScope 端点不附带，避免 400。
+ */
+export function shouldDisableThinking(baseUrl: string, modelName: string, reasoningEffort: string): boolean {
+  return reasoningEffort === 'none' && (/dashscope|qianwen|aliyuncs/i.test(baseUrl) || /^qwen/i.test(modelName));
+}
+
+/**
  * 思考强度：未设置时用 low。
  * none / minimal / low / medium / high 原样发给服务商；
  * off / default / disabled 表示不传这个参数（交给服务商默认，通常比 low 还慢）。
@@ -185,6 +197,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     modelProfiles: parseModelProfiles(env.MODEL_PROFILES),
     maxImageBytes: num(env.MAX_IMAGE_BYTES, 4 * 1024 * 1024),
+    ocr: {
+      twoPass: bool(env.OCR_TWO_PASS, true),
+    },
     saveTraces: bool(env.SAVE_TRACES, false),
     traceDir: env.TRACE_DIR ? resolve(env.TRACE_DIR) : resolve('data/traces'),
     gold: {

@@ -17,7 +17,7 @@ import { AuthGuard } from './common/auth.guard';
 import { UserThrottlerGuard } from './common/throttler.guard';
 import { APP_CONFIG, AppConfig, loadConfig } from './config';
 import { ENTITIES } from './entities';
-import { migrateFusionModelProfile, migrateModelPool, migrateUnitsToOrgs, type RawDb } from './migrations';
+import { migrateModelPool, migrateUnitsToOrgs, type RawDb } from './migrations';
 import { JudgeController } from './judge/judge.controller';
 import { JudgeService } from './judge/judge.service';
 import { GoldService } from './judge/gold.service';
@@ -50,7 +50,6 @@ export class AppModule {
             // 在 synchronize 改表结构之前执行（会先备份）
             migrateUnitsToOrgs(db, cfg.dbPath);
             migrateModelPool(db, cfg.dbPath);
-            migrateFusionModelProfile(db);
           },
         }),
         TypeOrmModule.forFeature(ENTITIES),

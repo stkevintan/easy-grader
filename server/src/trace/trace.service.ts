@@ -54,7 +54,7 @@ export interface TraceInput {
   prompt: string;
   /** 评分提示词与解析规则的版本；每次改提示词、引用校验或汇总逻辑都要加一 */
   promptVersion?: number;
-  /** 功能开关 model_profile 选中的模型标识 */
+  /** 功能开关 ocr_model / scoring_model 选中的模型标识 */
   modelProfile?: string;
   /** 评分开始时的模型快照；评分过程中管理员改了方案，trace 里仍记当时真正用的配置 */
   modelSnapshot?: { name: string; temperature: number; maxTokens: number; reasoningEffort: string };

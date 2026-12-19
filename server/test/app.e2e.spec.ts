@@ -8,7 +8,7 @@ import { AppModule } from '../src/app.module';
 import { loadConfig } from '../src/config';
 import { configureApp, isAllowedOrigin } from '../src/main';
 import { AuthService } from '../src/auth/auth.service';
-import { buildPrompt, extractJson, isBlankOcr, ModelOutputError, ModelService, parseVerdict, snapScore } from '../src/judge/model.service';
+import { buildOcrPrompt, buildPrompt, extractJson, isBlankOcr, ModelOutputError, ModelService, parseVerdict, snapScore } from '../src/judge/model.service';
 import { VisionService } from '../src/judge/vision.service';
 import { pickGoldExamples } from '../src/judge/gold.service';
 import { hostMatches, normalizeHostPattern } from '../src/adapters/adapter-config';
@@ -169,9 +169,10 @@ describe('Easy Grader server (e2e)', () => {
     expect(fast.params.sampleCount).toBe(3);
     expect(fast.params.reasoningEffort).toBe('none');
 
-    // model_profile 只能选支持视觉的模型（fast/default），选纯文本模型 text-only 会被拒
-    await http.put('/api/admin/flags/model_profile').set(auth(adminToken)).send({ scope: 'global', value: 'text-only' }).expect(400);
-    await http.put('/api/admin/flags/model_profile').set(auth(adminToken)).send({ scope: 'global', value: 'fast' }).expect(200);
+    // ocr_model 只能选支持视觉的模型（fast/default），选纯文本模型 text-only 会被拒；scoring_model 可选纯文本模型
+    await http.put('/api/admin/flags/ocr_model').set(auth(adminToken)).send({ scope: 'global', value: 'text-only' }).expect(400);
+    await http.put('/api/admin/flags/ocr_model').set(auth(adminToken)).send({ scope: 'global', value: 'fast' }).expect(200);
+    await http.put('/api/admin/flags/scoring_model').set(auth(adminToken)).send({ scope: 'global', value: 'text-only' }).expect(200);
     const flagsRes = await http.get('/api/admin/flags').set(auth(adminToken)).expect(200);
     expect(flagsRes.body.visionModels).toEqual(expect.arrayContaining(['default', 'fast']));
     expect(flagsRes.body.visionModels).not.toContain('text-only');
@@ -211,7 +212,8 @@ describe('Easy Grader server (e2e)', () => {
 
     await http.delete('/api/admin/model/fast').set(auth(adminToken)).expect(200);
     await http.delete('/api/admin/model/text-only').set(auth(adminToken)).expect(200);
-    await http.delete('/api/admin/flags/model_profile').query({ scope: 'global' }).set(auth(adminToken)).expect(200);
+    await http.delete('/api/admin/flags/ocr_model').query({ scope: 'global' }).set(auth(adminToken)).expect(200);
+    await http.delete('/api/admin/flags/scoring_model').query({ scope: 'global' }).set(auth(adminToken)).expect(200);
 
     await http.post('/api/admin/model/default/reset').set(auth(adminToken)).expect(201);
     h = await http.get('/api/health').expect(200);
@@ -613,6 +615,8 @@ describe('OpenAI 兼容模型接入', () => {
   let fake: import('node:http').Server;
   const seen: any[] = [];
   let reply = '';
+  /** 两阶段评分里第一阶段（纯转录）的回复 */
+  let ocrReply = '作者思念外婆';
   let status = 200;
   let delayMs = 0;
   const traceDir = mkdtempSync(join(tmpdir(), 'easy-grader-traces-'));
@@ -627,6 +631,9 @@ describe('OpenAI 兼容模型接入', () => {
         seen.push({ url: req.url, auth: req.headers.authorization, body: parsed });
         setTimeout(() => {
           if (res.destroyed) return;
+          const rawContent = parsed.messages[0].content;
+          const content = typeof rawContent === 'string' ? rawContent : String(rawContent[0].text);
+          const isOcr = content.includes('逐字转录');
           res.writeHead(status, { 'content-type': 'application/json' });
           res.end(
             status === 200
@@ -635,8 +642,8 @@ describe('OpenAI 兼容模型接入', () => {
                   choices: [
                     {
                       message: {
-                        content: reply,
-                        reasoning_content: '先识别答卷文字，再逐点对照评分标准。',
+                        content: isOcr ? ocrReply : reply,
+                        reasoning_content: isOcr ? '逐字看图像。' : '先识别答卷文字，再逐点对照评分标准。',
                       },
                     },
                   ],
@@ -715,57 +722,60 @@ describe('OpenAI 兼容模型接入', () => {
     expect(r.body.samples).toEqual([4, 4, 4]);
     expect(r.body.scoreSpread).toBe(0);
 
-    // trace：题目、融合提示词、图片、模型原始输出（含思考过程）和解析结果都落盘
+    // trace：题目、两阶段提示词、图片、模型原始输出（含思考过程）和解析结果都落盘
     const traceFiles = readdirSync(traceDir);
     const traceJson = traceFiles.find((f) => f.endsWith('.json'));
     expect(traceJson).toBeTruthy();
     const trace = JSON.parse(readFileSync(join(traceDir, traceJson!), 'utf8'));
     expect(trace.task).toMatchObject({ questionNo: '17', maxScore: 6 });
     expect(trace.version).toBe(2); // trace 文件结构版本
-    expect(trace.promptVersion).toBe(7); // 提示词/解析规则版本（融合单阶段）
+    expect(trace.promptVersion).toBe(8); // 提示词/解析规则版本
     expect(trace.prompt).toContain('满分：6 分');
     expect(trace.prompt).toContain('【评分标准的读法】');
-    expect(trace.prompt).toContain('先忠实转写再逐点打分');
-    expect(trace.ocr).toBeNull();
+    expect(trace.prompt).toContain('【已转录的答卷文字】\n作者思念外婆');
+    expect(trace.ocr).toMatchObject({ text: '作者思念外婆', attempts: 1 });
+    expect(trace.ocr.prompt).toContain('逐字转录');
+    expect(trace.ocr.prompt).not.toContain('评分标准');
     expect(trace.response.reasoning).toContain('先识别答卷');
     expect(trace.response.content).toContain('"points"');
     expect(trace.verdict).toMatchObject({ score: 4, confidence: 0.82, ocrText: '作者思念外婆' });
-    expect(trace.attempts).toBe(3); // 融合单阶段：3 次采样
+    expect(trace.attempts).toBe(4); // 1 次转录 + 3 次采样
     expect(trace.samples).toHaveLength(3);
     expect(trace.samples.map((s: any) => s.score)).toEqual([4, 4, 4]);
     expect(trace.samples[0].points[0]).toMatchObject({ rubric: '①', delta: 2, verified: true });
     expect(traceFiles.some((f) => f.endsWith('.png'))).toBe(true);
 
-    // 融合模式：请求直接带提示词与图片，单次完成识图与评分
-    const call = seen[0];
-    expect(call.url).toBe('/v1/chat/completions');
-    expect(call.auth).toBe('Bearer sk-test');
-    expect(call.body.model).toBe('qwen-vl-max');
-    expect(call.body.messages[0].content[0].text).toContain('满分：6 分');
-    expect(call.body.messages[0].content[0].text).toContain('先忠实转写再逐点打分');
-    expect(call.body.messages[0].content[1]).toEqual({ type: 'image_url', image_url: { url: img } });
+    // 第一次请求是纯转录：提示词里没有题目和评分标准，带图片
+    const ocrCall = seen[0];
+    expect(ocrCall.url).toBe('/v1/chat/completions');
+    expect(ocrCall.auth).toBe('Bearer sk-test');
+    expect(ocrCall.body.model).toBe('qwen-vl-max');
+    expect(ocrCall.body.messages[0].content[0].text).toContain('逐字转录');
+    expect(ocrCall.body.messages[0].content[0].text).not.toContain('【评分标准】');
+    expect(ocrCall.body.messages[0].content[1]).toEqual({ type: 'image_url', image_url: { url: img } });
 
-    // 上游 500：可重试，sampleCount=3 各重试 2 次（共 9 次请求）后返回 503，退还次数
+    // 第二次请求拿固定转录 + 评分标准打分；SCORE_WITH_IMAGE=false 时不带图片，content 为纯字符串以兼容纯文本模型
+    const call = seen[1];
+    expect(typeof call.body.messages[0].content).toBe('string');
+    expect(call.body.messages[0].content).toContain('满分：6 分');
+    expect(call.body.messages[0].content).toContain('作者思念外婆');
+    expect(call.body.messages[0].content).not.toContain('先逐字识别答卷内容');
+
+    // 上游 500：可重试，默认重试 2 次（共 3 次请求）后返回 503，退还次数
     status = 500;
-    try {
-      const before = seen.length;
-      await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('n') }).expect(503);
-      expect(seen.length - before).toBe(9);
-      const me = await http.get('/api/auth/me').set(h).expect(200);
-      expect(me.body.credits).toBe(19);
-    } finally {
-      status = 200;
-    }
+    const before = seen.length;
+    await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('n') }).expect(503);
+    expect(seen.length - before).toBe(3);
+    const me = await http.get('/api/auth/me').set(h).expect(200);
+    expect(me.body.credits).toBe(19);
+    status = 200;
 
-    // 超时也可重试：上游一直不响应，sampleCount=3 各尝试 3 次（共 9 次请求）后返回 503，退还次数
+    // 超时也可重试：上游一直不响应，尝试 3 次后返回 503，退还次数
     delayMs = 1000;
-    try {
-      const beforeTimeout = seen.length;
-      await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('t') }).expect(503);
-      expect(seen.length - beforeTimeout).toBe(9);
-    } finally {
-      delayMs = 0;
-    }
+    const beforeTimeout = seen.length;
+    await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('t') }).expect(503);
+    expect(seen.length - beforeTimeout).toBe(3);
+    delayMs = 0;
     expect((await http.get('/api/auth/me').set(h)).body.credits).toBe(19);
 
     // 模型乱回：502，退还次数
@@ -794,32 +804,28 @@ describe('OpenAI 兼容模型接入', () => {
       })
       .expect(200);
 
-    reply = '```json\n{"ocr_text": "答案甲：强化关键核心技术攻关", "score": 3, "confidence": 0.8, "reasons": [], "comment": ""}\n```';
+    ocrReply = '答案甲：强化关键核心技术攻关';
+    reply = '```json\n{"score": 3, "confidence": 0.8, "ocr_text": "答案甲：强化关键核心技术攻关", "reasons": [], "comment": ""}\n```';
     const a = await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('ga') }).expect(200);
-    await http
-      .post(`/api/records/${a.body.gradingId}/confirm`)
-      .set(h)
-      .send({ modifiedScore: 5, isAuto: false, correctionReason: 'too_strict', correctionNote: '答出关键技术即应给分' })
-      .expect(200);
-    const detailA = await http.get(`/api/records/${a.body.gradingId}`).set(h).expect(200);
-    expect(detailA.body).toMatchObject({ correctionReason: 'too_strict', correctionNote: '答出关键技术即应给分' });
+    await http.post(`/api/records/${a.body.gradingId}/confirm`).set(h).send({ modifiedScore: 5, isAuto: false }).expect(200);
 
-    // 下一条评分的提示词里应该带上「答案甲」以及老师的改分原因与备注
-    reply = '```json\n{"ocr_text": "答案乙：种业振兴行动", "score": 2, "confidence": 0.8, "reasons": [], "comment": ""}\n```';
+    // 下一条评分的提示词里应该带上「答案甲 → 5 分」
+    ocrReply = '答案乙：种业振兴行动';
+    reply = '```json\n{"score": 2, "confidence": 0.8, "ocr_text": "答案乙", "reasons": [], "comment": ""}\n```';
     const b = await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('gb') }).expect(200);
-    const promptB = String(seen[seen.length - 1].body.messages[0].content[0].text);
+    const promptB = seen[seen.length - 1].body.messages[0].content as string;
     expect(promptB).toContain('【老师已确认的评分示例】');
-    expect(promptB).toContain('答案甲');
-    expect(promptB).toContain('老师改判 5 分，原 AI 给 3 分');
-    expect(promptB).toContain('扣严了');
-    expect(promptB).not.toContain('答案乙');
+    expect(promptB).toContain('示例1（老师改判 5 分，原 AI 给 3 分）：答案甲');
+    // 答案乙只作为当前答卷的转录出现一次，没有被当成示例
+    expect((promptB.match(/答案乙/g) ?? []).length).toBe(1);
 
     // 自动提交的记录 finalScore 只是模型自己的分，不能当示例
     await http.post(`/api/records/${b.body.gradingId}/confirm`).set(h).send({ modifiedScore: 1, isAuto: true }).expect(200);
-    reply = '```json\n{"ocr_text": "答案丙：数字农业建设", "score": 1, "confidence": 0.8, "reasons": [], "comment": ""}\n```';
+    ocrReply = '答案丙：数字农业建设';
+    reply = '```json\n{"score": 1, "confidence": 0.8, "ocr_text": "答案丙", "reasons": [], "comment": ""}\n```';
     await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('gc') }).expect(200);
-    const promptC = String(seen[seen.length - 1].body.messages[0].content[0].text);
-    expect(promptC).toContain('答案甲');
+    const promptC = seen[seen.length - 1].body.messages[0].content as string;
+    expect(promptC).toContain('示例1（老师改判 5 分，原 AI 给 3 分）：答案甲');
     expect(promptC).not.toContain('答案乙');
 
     // trace 里记下用了哪些示例，便于离线评测时排除泄漏样本
@@ -830,7 +836,7 @@ describe('OpenAI 兼容模型接入', () => {
     expect(traceB.goldExamples).toEqual([{ recordId: traceA.recordId, score: 5 }]);
   });
 
-  it('空白答卷：融合模式返回空白 ocr_text 时强制 0 分与低置信度', async () => {
+  it('空白答卷：只调用一次转录，直接 0 分', async () => {
     const http = request(app.getHttpServer());
     const admin = await http.post('/api/auth/login').send(ADMIN).expect(200);
     const unit = await http.post('/api/admin/orgs').set({ authorization: `Bearer ${admin.body.token}` }).send({ name: `测试单元-${Date.now()}-${Math.random()}` }).expect(201);
@@ -847,11 +853,13 @@ describe('OpenAI 兼容模型接入', () => {
       })
       .expect(200);
 
-    reply = '{"ocr_text": "（空白）", "points": [], "score": 6, "confidence": 0.9, "reasons": [], "comment": ""}';
+    ocrReply = '（空白）';
+    const before = seen.length;
     const r = await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('blank') }).expect(200);
-    expect(r.body).toMatchObject({ score: 0, ocr: '（空白）' });
-    expect(r.body.confidence).toBeLessThanOrEqual(0.3);
+    expect(seen.length - before).toBe(1); // 识别为空白，不再调用评分
+    expect(r.body).toMatchObject({ score: 0, confidence: 0.2, ocr: '（空白）' });
     expect((await http.get('/api/auth/me').set(h)).body.credits).toBe(19);
+    ocrReply = '作者思念外婆';
   });
 
   it('环境变量里的模型方案：测试读图能落库，但控制台删不掉', async () => {
@@ -870,7 +878,7 @@ describe('OpenAI 兼容模型接入', () => {
     expect(cheap).toMatchObject({ envBacked: true, vision: { ok: true } });
   });
 
-  it('功能开关 model_profile：按用户指定融合视觉模型，拒绝纯文本模型', async () => {
+  it('功能开关 ocr_model 与 scoring_model：按用户分别指定识图和评分模型，评分阶段纯文本不发图', async () => {
     const http = request(app.getHttpServer());
     const admin = await http.post('/api/auth/login').send(ADMIN).expect(200);
     const ah = { authorization: `Bearer ${admin.body.token}` };
@@ -884,47 +892,151 @@ describe('OpenAI 兼容模型接入', () => {
       .send({ platformHost: 'profile.example', exam: { exam: '月考', subject: '语文', q_index: '3' }, question: { type: '其他', content: { score: 6 } } })
       .expect(200);
 
-    // 不存在的模型被拒；cheap 已通过视觉探测可选作 model_profile
-    await http.put('/api/admin/flags/model_profile').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'nope' }).expect(400);
-    await http.put('/api/admin/flags/model_profile').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'cheap' }).expect(200);
+    // 不存在的模型被拒；cheap 已通过视觉探测可选作 ocr_model，也可选作 scoring_model
+    await http.put('/api/admin/flags/ocr_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'nope' }).expect(400);
+    await http.put('/api/admin/flags/scoring_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'nope' }).expect(400);
+    await http.put('/api/admin/flags/ocr_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'cheap' }).expect(200);
+    await http.put('/api/admin/flags/scoring_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'cheap' }).expect(200);
 
-    reply = '{"ocr_text": "作者思念外婆", "score": 3, "confidence": 0.8, "reasons": [], "comment": ""}';
+    ocrReply = '作者思念外婆';
+    reply = '{"score": 3, "confidence": 0.8, "reasons": [], "comment": ""}';
     const before = seen.length;
     await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('profile') }).expect(200);
     const calls = seen.slice(before);
-    // sampleCount=1：融合单阶段只发 1 次带图请求
-    expect(calls).toHaveLength(1);
-    expect(calls[0].body.model).toBe('qwen-vl-cheap');
+    // sampleCount=1：一次识图（带图）+ 一次评分（纯文本字符串，不发图）
+    expect(calls).toHaveLength(2);
+    expect(calls.every((c) => c.body.model === 'qwen-vl-cheap')).toBe(true);
     expect(Array.isArray(calls[0].body.messages[0].content)).toBe(true);
+    expect(typeof calls[1].body.messages[0].content).toBe('string');
     const recs = await http.get('/api/admin/records').set(ah).query({ q: 'profile_user' }).expect(200);
     expect(recs.body.items[0]).toMatchObject({ modelProfile: 'cheap', model: 'qwen-vl-test' });
 
-    // 纯文本模型 text-scorer 无法选作 model_profile
+    // 识图用支持视觉的 cheap，评分用纯文本模型 text-scorer：第一阶段打 qwen-vl-cheap（带图），第二阶段打 no-vision（纯字符串）
     const fakePort = (fake.address() as import('node:net').AddressInfo).port;
     await http
       .put('/api/admin/model/text-scorer')
       .set(ah)
       .send({ model: 'no-vision', baseUrl: `http://127.0.0.1:${fakePort}/v1`, apiKey: 'sk-text', sampleCount: 1 })
       .expect(200);
-    await http.put('/api/admin/flags/model_profile').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'text-scorer' }).expect(400);
+    await http.put('/api/admin/flags/ocr_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'text-scorer' }).expect(400);
+    await http.put('/api/admin/flags/scoring_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'text-scorer' }).expect(200);
+    const beforeSplit = seen.length;
+    await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('profile-split') }).expect(200);
+    const splitCalls = seen.slice(beforeSplit);
+    expect(splitCalls).toHaveLength(2);
+    expect(splitCalls[0].body.model).toBe('qwen-vl-cheap');
+    expect(Array.isArray(splitCalls[0].body.messages[0].content)).toBe(true);
+    expect(splitCalls[1].body.model).toBe('no-vision');
+    expect(typeof splitCalls[1].body.messages[0].content).toBe('string');
+    const splitRecs = await http.get('/api/admin/records').set(ah).query({ q: 'profile_user' }).expect(200);
+    expect(splitRecs.body.items[0]).toMatchObject({ modelProfile: 'cheap → text-scorer' });
 
     const ev = await http.get(`/api/admin/flags/evaluate/${reg.body.user.id}`).set(ah).expect(200);
-    expect(ev.body.model_profile).toEqual({ value: 'cheap', source: 'user', targetId: reg.body.user.id });
-    // model_profile 只在服务端用，不下发给扩展
+    expect(ev.body.ocr_model).toEqual({ value: 'cheap', source: 'user', targetId: reg.body.user.id });
+    expect(ev.body.scoring_model).toEqual({ value: 'text-scorer', source: 'user', targetId: reg.body.user.id });
+    // ocr_model / scoring_model 只在服务端用，不下发给扩展
     const mine = await http.get('/api/flags').set(h).expect(200);
-    expect(mine.body.flags).not.toHaveProperty('model_profile');
+    expect(mine.body.flags).not.toHaveProperty('ocr_model');
+    expect(mine.body.flags).not.toHaveProperty('scoring_model');
 
-    // default 改成纯文本模型并去掉 model_profile 覆盖后，回退到 default 时直接拦截，不向纯文本模型发图
+    // default 改成纯文本模型并去掉 ocr_model 覆盖后，回退到 default 时直接拦截，不向纯文本模型发图
     await http
       .put('/api/admin/model/default')
       .set(ah)
       .send({ model: 'no-vision', baseUrl: 'http://model.test/v1' })
       .expect(200);
-    await http.delete('/api/admin/flags/model_profile').query({ scope: 'user', targetId: reg.body.user.id }).set(ah).expect(200);
+    await http.delete('/api/admin/flags/ocr_model').query({ scope: 'user', targetId: reg.body.user.id }).set(ah).expect(200);
     const beforeBlocked = seen.length;
     const blocked = await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('profile-blocked') }).expect(503);
     expect(blocked.body.message).toContain('仅支持文本');
     expect(seen.length).toBe(beforeBlocked);
+  });
+
+  it('单阶段模式（OCR_TWO_PASS=false）下 scoring_model 拒绝纯文本模型', async () => {
+    const { checkFlagValue, FLAG_BY_KEY } = await import('../src/flags/flag-definitions');
+    const scoringDef = FLAG_BY_KEY.get('scoring_model')!;
+    expect(checkFlagValue(scoringDef, 'text-only', { models: ['default', 'text-only'], visionModels: ['default'], ocrTwoPass: true })).toBeNull();
+    expect(checkFlagValue(scoringDef, 'text-only', { models: ['default', 'text-only'], visionModels: ['default'], ocrTwoPass: false })).toContain('OCR_TWO_PASS=false');
+    expect(checkFlagValue(scoringDef, 'default', { models: ['default', 'text-only'], visionModels: ['default'], ocrTwoPass: false })).toBeNull();
+  });
+
+  it('Qwen/DashScope 模型 reasoningEffort=none 时附带 enable_thinking: false，非 Qwen 模型不附带', async () => {
+    const http = request(app.getHttpServer());
+    const admin = await http.post('/api/auth/login').send(ADMIN).expect(200);
+    const ah = { authorization: `Bearer ${admin.body.token}` };
+    const fakePort = (fake.address() as import('node:net').AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${fakePort}/v1`;
+    const { VisionService } = await import('../src/judge/vision.service');
+    const realVision = new VisionService(loadConfig({ DB_PATH: ':memory:' }));
+    reply = '7';
+    const beforeProbe = seen.length;
+    const qwenProbe = await realVision.probe({
+      baseUrl,
+      apiKey: 'sk-q',
+      name: 'qwen4-max',
+      timeoutMs: 5000,
+      temperature: 0.1,
+      maxTokens: 1024,
+      reasoningEffort: 'none',
+      maxRetries: 0,
+      retryDelayMs: 0,
+      sampleCount: 1,
+    });
+    const gptProbe = await realVision.probe({
+      baseUrl,
+      apiKey: 'sk-g',
+      name: 'gpt-5-mini',
+      timeoutMs: 5000,
+      temperature: 0.1,
+      maxTokens: 1024,
+      reasoningEffort: 'none',
+      maxRetries: 0,
+      retryDelayMs: 0,
+      sampleCount: 1,
+    });
+    expect(qwenProbe.ok).toBe(true);
+    expect(gptProbe.ok).toBe(true);
+    const probeCalls = seen.slice(beforeProbe);
+    expect(probeCalls).toHaveLength(2);
+    expect(probeCalls[0].body.model).toBe('qwen4-max');
+    expect(probeCalls[0].body.enable_thinking).toBe(false);
+    expect(probeCalls[1].body.model).toBe('gpt-5-mini');
+    expect(probeCalls[1].body).not.toHaveProperty('enable_thinking');
+
+    await http
+      .put('/api/admin/model/qwen-fast')
+      .set(ah)
+      .send({ model: 'qwen4-max', baseUrl, apiKey: 'sk-q', reasoningEffort: 'none', sampleCount: 1 })
+      .expect(200);
+    await http
+      .put('/api/admin/model/gpt-fast')
+      .set(ah)
+      .send({ model: 'gpt-5-mini', baseUrl, apiKey: 'sk-g', reasoningEffort: 'none', sampleCount: 1 })
+      .expect(200);
+    const unit = await http.post('/api/admin/orgs').set(ah).send({ name: `思考开关-${Date.now()}` }).expect(201);
+    const invite = await http.post('/api/admin/invites').set(ah).send({ orgId: unit.body.id, count: 1, credits: 10, expiresAt: new Date(Date.now() + 86400000).toISOString() }).expect(201);
+    const reg = await http.post('/api/auth/register').send({ username: `think_${Date.now()}`, password: 'password-123', inviteToken: invite.body.tokens[0].token }).expect(201);
+    const h = { authorization: `Bearer ${reg.body.token}` };
+    const t = await http
+      .put('/api/tasks')
+      .set(h)
+      .send({ platformHost: 'think.example', exam: { exam: '月考', subject: '语文', q_index: '9' }, question: { type: '其他', content: { score: 4 } } })
+      .expect(200);
+
+    await http.put('/api/admin/flags/ocr_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'qwen-fast' }).expect(200);
+    await http.put('/api/admin/flags/scoring_model').set(ah).send({ scope: 'user', targetId: reg.body.user.id, value: 'gpt-fast' }).expect(200);
+    ocrReply = '学生作答内容';
+    reply = '{"score": 2, "confidence": 0.9, "reasons": [], "comment": ""}';
+    const before = seen.length;
+    await http.post('/api/judge').set(h).send({ taskId: t.body.taskId, image: fakePng('think-check') }).expect(200);
+    const calls = seen.slice(before);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].body.model).toBe('qwen4-max');
+    expect(calls[0].body.reasoning_effort).toBe('none');
+    expect(calls[0].body.enable_thinking).toBe(false);
+    expect(calls[1].body.model).toBe('gpt-5-mini');
+    expect(calls[1].body.reasoning_effort).toBe('none');
+    expect(calls[1].body).not.toHaveProperty('enable_thinking');
   });
 });
 
@@ -1121,10 +1233,12 @@ describe('纯函数', () => {
     expect(pickGoldExamples(rows, 0)).toEqual([]);
   });
 
-  it('isBlankOcr 识别空白标记', () => {
+  it('isBlankOcr 与转录提示词', () => {
     expect(isBlankOcr('（空白）')).toBe(true);
     expect(isBlankOcr('  \n ')).toBe(true);
     expect(isBlankOcr('①强化关键核心技术攻关')).toBe(false);
+    // 转录阶段不能出现评分标准，否则模型又会按得分点补全
+    expect(buildOcrPrompt()).not.toContain('评分标准');
   });
 
   it('评分提示词说明要点句和典型事例的计分方式', () => {

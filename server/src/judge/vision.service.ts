@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { APP_CONFIG, type AppConfig, type ModelConfig } from '../config';
+import { APP_CONFIG, shouldDisableThinking, type AppConfig, type ModelConfig } from '../config';
 
 /** 探测用的小图：红底白色「7」，足够任何一个视觉模型分出有没有读图能力 */
 const PROBE_IMAGE =
@@ -32,10 +32,12 @@ export class VisionService {
     const url = `${m.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     // 用这个模型实际会用的思考强度和输出预算：否则要关掉思考才能读图的模型会在探测这一步被判失败
     const effort = m.reasoningEffort;
+    const disableThinking = shouldDisableThinking(m.baseUrl, m.name, effort);
     const body = {
       model: m.name,
       max_tokens: Math.min(Math.max(m.maxTokens, 256), 8000),
       ...(effort ? { reasoning_effort: effort } : {}),
+      ...(disableThinking ? { enable_thinking: false } : {}),
       messages: [
         {
           role: 'user',

@@ -288,7 +288,7 @@ export interface AdminModelProfile {
 
 export interface AdminModelInfo {
   profiles: AdminModelProfile[];
-  fixed: { maxRetries: number; retryDelayMs: number; maxImageBytes: number };
+  fixed: { maxRetries: number; retryDelayMs: number; ocrTwoPass: boolean; maxImageBytes: number };
   gold: { enabled: boolean; maxExamples: number };
   usage: { model: string; total: number; done: number; failed: number; avgLatencyMs: number }[];
 }
