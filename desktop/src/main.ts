@@ -15,7 +15,8 @@ import { JsonStore } from './store';
 
 const TOOLBAR_HEIGHT = 48;
 const allowInsecureDev =
-  process.env.NODE_ENV === 'development' || process.env.EG_ALLOW_INSECURE_DEV === '1';
+  !app.isPackaged &&
+  (process.env.NODE_ENV === 'development' || process.env.EG_ALLOW_INSECURE_DEV === '1');
 const serverOrigin = resolveServerOrigin(process.env.EG_SERVER_URL, allowInsecureDev);
 
 let mainWindow: BaseWindow | null = null;
