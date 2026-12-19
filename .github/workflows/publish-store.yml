@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-store-${{ inputs.tag }}
+  group: publish-store
   cancel-in-progress: false
 
 jobs:
