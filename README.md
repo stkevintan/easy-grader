@@ -238,14 +238,12 @@ pnpm test:e2e                  # 先构建，再用真实 Chromium 跑：注册 
 
 ## GitHub Actions 发布
 
-`.github/workflows/ci.yml` 会在每个 Pull Request 上安装依赖、运行服务端/扩展测试并构建服务端和扩展。
+仓库将「服务端镜像推送」与「扩展商店提交」彻底解耦为 4 个 workflow：
 
-`.github/workflows/release.yml` 会在 GitHub Release 发布后：
-
-- 检查 release tag 对应代码的测试和构建；
-- 构建 `linux/amd64` Docker 镜像，同时推到 `stkevintan/easy-grader-server:<tag>`（Docker Hub）和 `ghcr.io/stkevintan/easy-grader-server:<tag>`；正式 release 另外更新两边的 `latest`，预发布 release 不更新 `latest`；
-- 构建生产版扩展，并将相同内容分别打包为 Chrome / Edge zip，上传到该 GitHub Release；
-- 正式 release 另外把扩展包提交到 Chrome 应用商店和 Edge Add-ons 审核（预发布不提交，避免占掉商店版本号）。商店仍要审核，这一步只是提交。
+1. **`.github/workflows/ci.yml`**：在每个 Pull Request 和 `main` 推送上安装依赖、运行全量测试并构建服务端、控制台和扩展。
+2. **`.github/workflows/server-image.yml`（高频，服务端自动推镜像）**：当 `server/`、`console/`、`demo/` 或 workspace 依赖变更合入 `main`（或手动 `workflow_dispatch`）时，跑服务端/控制台测试并构建 `linux/amd64` Docker 镜像，推送到 `stkevintan/easy-grader-server`（Docker Hub）与 `ghcr.io/stkevintan/easy-grader-server` 的 `latest` 与 `sha-<short>` 标签；无需每次升版本号或发 GitHub Release 即可直接 `grader-deploy deploy` 上线。
+3. **`.github/workflows/release.yml`（低频，里程碑版本产物）**：创建 GitHub Release 后，对 tag 代码做全量测试与构建，推送带版本号标签 `:<tag>` 的 Docker 镜像（`latest` 由 `server-image.yml` 统一维护，避免旧版 Release 覆盖或并发竞态），并将构建好的 Chrome / Edge 扩展 `.zip` 上传到该 Release 附件（**不再自动调用商店 API**）。
+4. **`.github/workflows/publish-store.yml`（低频手动，商店提交）**：通过 Actions 手动触发（`workflow_dispatch`），填入目标 Release `tag` 并可单独勾选 `chrome` / `edge`，从对应 GitHub Release 下载 `.zip` 提交到 Chrome 应用商店或 Edge Add-ons 审核（方便避开商店在审冲突或单独补推某一商店）。商店仍要审核，这一步只是提交。
 
 Chrome 商店用仓库的 Actions secret `CWS_CLIENT_ID`、`CWS_CLIENT_SECRET` 和 `CWS_REFRESH_TOKEN`（Google Cloud 的 OAuth client 和 refresh token）登录。Edge 商店用 `EDGE_CLIENT_ID` 和 `EDGE_API_KEY`（Partner Center「帐户设置 → 发布 API」里生成的凭据）登录。凭证不进代码，缺了这些 secret 商店提交会失败。
 
