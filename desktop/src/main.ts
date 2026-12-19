@@ -3,7 +3,13 @@ import { join } from 'node:path';
 import type { BgRequest } from '../../extension/src/shared/protocol';
 import { DesktopBgHandler } from './bg-handler';
 import { BundleUpdater, type LoadedBundle } from './bundle-updater';
-import { DEFAULT_HOME_URL, normalizeNavigationUrl, QUICK_SITES, resolveServerOrigin } from './config';
+import {
+  CONTENT_WORLD_ID,
+  DEFAULT_HOME_URL,
+  normalizeNavigationUrl,
+  QUICK_SITES,
+  resolveServerOrigin,
+} from './config';
 import type { ToolbarState } from './preload-toolbar';
 import { JsonStore } from './store';
 
@@ -51,12 +57,16 @@ function layoutViews(): void {
   });
 }
 
-async function injectScript(code: string, label: string): Promise<void> {
+async function injectScript(code: string, label: string, isolated = false): Promise<void> {
   if (!pageView || pageView.webContents.isDestroyed()) return;
   const url = pageView.webContents.getURL();
   if (!url.startsWith('http://') && !url.startsWith('https://')) return;
   try {
-    await pageView.webContents.executeJavaScript(code, false);
+    if (isolated) {
+      await pageView.webContents.executeJavaScriptInIsolatedWorld(CONTENT_WORLD_ID, [{ code }]);
+    } else {
+      await pageView.webContents.executeJavaScript(code, false);
+    }
   } catch (err) {
     console.warn(`[easy-grader] 注入 ${label} 失败:`, err);
   }
@@ -64,8 +74,8 @@ async function injectScript(code: string, label: string): Promise<void> {
 
 async function injectCurrentBundle(): Promise<void> {
   if (!activeBundle) return;
-  await injectScript(activeBundle.insertCode, 'insert.js');
-  await injectScript(activeBundle.contentCode, 'content.js');
+  await injectScript(activeBundle.insertCode, 'insert.js', false);
+  await injectScript(activeBundle.contentCode, 'content.js', true);
 }
 
 async function syncRemoteBundle(reloadIfUpdated: boolean): Promise<void> {
@@ -103,10 +113,14 @@ function createWindow(): void {
     bundleStatus = `v${activeBundle.version}`;
   }
 
+  const gradingSession = session.fromPartition('persist:easy-grader');
+
   bgHandler = new DesktopBgHandler({
     serverOrigin,
     getClientVersion: () => activeBundle?.version || app.getVersion(),
     store,
+    imageFetchImpl: (input, init) =>
+      gradingSession.fetch(input instanceof URL ? input.toString() : input, init),
     capturePage: async () => {
       if (!pageView || pageView.webContents.isDestroyed()) {
         throw new Error('阅卷页面未就绪');
@@ -140,7 +154,6 @@ function createWindow(): void {
     },
   });
 
-  const gradingSession = session.fromPartition('persist:easy-grader');
   pageView = new WebContentsView({
     webPreferences: {
       session: gradingSession,

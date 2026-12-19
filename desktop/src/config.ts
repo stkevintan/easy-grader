@@ -1,5 +1,7 @@
 export const PROD_SERVER_URL = 'https://grader.flyfly.top';
 export const DEFAULT_HOME_URL = 'https://ls.xiaoxianai.cn/';
+/** 独立于页面 MAIN world 的隔离世界 ID：仅注入 content.js 与 __easyGraderDesktop 桥接 */
+export const CONTENT_WORLD_ID = 1000;
 
 export const QUICK_SITES: ReadonlyArray<{ label: string; url: string }> = [
   { label: '小仙 AI 阅卷', url: 'https://ls.xiaoxianai.cn/' },

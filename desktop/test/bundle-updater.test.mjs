@@ -142,9 +142,13 @@ test('BundleUpdater downloads, verifies sha256, caches, and falls back on tamper
     assert.match(resOffline.error || '', /network down/);
     assert.equal(resOffline.bundle?.version, '0.4.5');
 
-    // Local cache corruption is detected and refused
+    // Local cache corruption is detected and refused, then repaired on next checkAndUpdate of the same version
     writeFileSync(join(cacheDir, 'bundles', res1.bundle.bundleKey, 'insert.js'), 'corrupted');
     assert.equal(updaterOffline.loadCached(), null);
+    const resRepaired = await updater1.checkAndUpdate();
+    assert.equal(resRepaired.updated, true);
+    assert.equal(resRepaired.bundle?.insertCode, insertV1);
+    assert.equal(updater1.loadCached()?.insertCode, insertV1);
   } finally {
     rmSync(cacheDir, { recursive: true, force: true });
   }

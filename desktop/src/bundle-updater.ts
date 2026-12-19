@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveServerOrigin } from './config';
@@ -123,6 +123,19 @@ export class BundleUpdater {
     return join(this.baseDir, 'bundles', bundleKey);
   }
 
+  private hasValidBundleFiles(dir: string, hashes: Record<BundleFileName, string>): boolean {
+    try {
+      for (const name of BUNDLE_FILES) {
+        const filePath = join(dir, name);
+        if (!existsSync(filePath)) return false;
+        if (sha256Hex(readFileSync(filePath)) !== hashes[name]) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** 读取当前已激活且通过完整性校验的本地缓存 bundle */
   loadCached(): LoadedBundle | null {
     const activeFile = this.activePath();
@@ -197,15 +210,18 @@ export class BundleUpdater {
         downloaded[name] = buf;
       }
 
-      // 原子写入目标版本目录并切换 active.json
+      // 原子写入目标版本目录并切换 active.json（若已有目录但内容损坏，自动删除后重写修复）
       mkdirSync(join(this.baseDir, 'bundles'), { recursive: true });
       const targetDir = this.bundleDir(bundleKey);
-      if (!existsSync(targetDir)) {
-        const tmpDir = join(this.baseDir, 'bundles', `.tmp-${bundleKey}-${Date.now()}`);
+      if (!this.hasValidBundleFiles(targetDir, hashes)) {
+        const tmpDir = join(this.baseDir, 'bundles', `.tmp-${bundleKey}-${randomUUID()}`);
         mkdirSync(tmpDir, { recursive: true });
         try {
           writeFileSync(join(tmpDir, 'insert.js'), downloaded['insert.js']);
           writeFileSync(join(tmpDir, 'content.js'), downloaded['content.js']);
+          if (existsSync(targetDir)) {
+            rmSync(targetDir, { recursive: true, force: true });
+          }
           renameSync(tmpDir, targetDir);
         } catch (err) {
           rmSync(tmpDir, { recursive: true, force: true });

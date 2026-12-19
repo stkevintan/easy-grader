@@ -36,9 +36,42 @@ export interface DesktopBgDeps {
   getClientVersion: () => string;
   store: JsonStore;
   fetchImpl?: typeof fetch;
+  /** 可选：用于 image.fetch（主进程传入 gradingSession.fetch 以复用阅卷会话 Cookie） */
+  imageFetchImpl?: typeof fetch;
   capturePage: () => Promise<string>;
   getPageUrl: () => string | undefined;
   openExternalUrl: (url: string) => Promise<void> | void;
+}
+
+/** 流式读取响应体，超过上限立即取消，避免大响应撑爆主进程内存 */
+async function readBytesWithLimit(res: Response, maxBytes: number): Promise<Buffer> {
+  const cl = Number(res.headers.get('content-length'));
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    throw new Error('图片超过 8MB 限制');
+  }
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) throw new Error('图片超过 8MB 限制');
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('图片超过 8MB 限制');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
 }
 
 /**
@@ -47,10 +80,12 @@ export interface DesktopBgDeps {
  */
 export class DesktopBgHandler {
   private readonly fetchImpl: typeof fetch;
+  private readonly imageFetchImpl: typeof fetch;
   private flagsInflight: Promise<FlagsResult> | null = null;
 
   constructor(private readonly deps: DesktopBgDeps) {
     this.fetchImpl = deps.fetchImpl ?? fetch;
+    this.imageFetchImpl = deps.imageFetchImpl ?? this.fetchImpl;
   }
 
   private getSettings(): Settings {
@@ -138,21 +173,26 @@ export class DesktopBgHandler {
     }
     const pageUrl = this.deps.getPageUrl();
     const headers: Record<string, string> = {};
+    let sameOrigin = false;
     if (pageUrl) {
       try {
         const ref = new URL(pageUrl);
         if (ref.protocol === 'http:' || ref.protocol === 'https:') {
           headers.referer = ref.origin + '/';
+          sameOrigin = ref.origin === parsed.origin;
         }
       } catch {
         // 忽略非法 referer
       }
     }
-    const res = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(20_000) });
+    const res = await this.imageFetchImpl(url, {
+      headers,
+      credentials: sameOrigin ? 'include' : 'omit',
+      signal: AbortSignal.timeout(20_000),
+    });
     if (!res.ok) throw new Error(`拉取图片失败（HTTP ${res.status}）`);
-    const buf = Buffer.from(await res.arrayBuffer());
+    const buf = await readBytesWithLimit(res, MAX_IMAGE_BYTES);
     if (buf.byteLength === 0) throw new Error('图片内容为空');
-    if (buf.byteLength > MAX_IMAGE_BYTES) throw new Error('图片超过 8MB 限制');
     const mime = resolveImageMime(res.headers.get('content-type'), new Uint8Array(buf));
     if (!mime) throw new Error('返回的不是图片格式');
     return `data:${mime};base64,${buf.toString('base64')}`;
@@ -165,7 +205,7 @@ export class DesktopBgHandler {
     if (token) {
       try {
         const { code } = await this.api<{ code: string }>('POST', '/api/auth/handoff');
-        hash = `#/handoff?code=${encodeURIComponent(code)}&next=${encodeURIComponent(path)}`;
+        hash = `#/handoff?code=${encodeURIComponent(code)}&to=${encodeURIComponent(path)}`;
       } catch {
         // handoff 失败时直接打开控制台，让用户在页面上登录
       }

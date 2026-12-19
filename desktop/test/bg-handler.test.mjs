@@ -32,7 +32,18 @@ test('DesktopBgHandler handles login, settings pinning, image.fetch, tab.capture
       }
       if (u === 'https://img.example.com/paper.png') {
         assert.equal(init.headers.referer, 'https://ls.xiaoxianai.cn/');
+        assert.equal(init.credentials, 'omit');
         return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      if (u === 'https://ls.xiaoxianai.cn/img/paper.png') {
+        assert.equal(init.credentials, 'include');
+        return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      if (u === 'https://img.example.com/huge.png') {
+        return new Response(pngBytes, {
+          status: 200,
+          headers: { 'content-type': 'image/png', 'content-length': String(9 * 1024 * 1024) },
+        });
       }
       return new Response(JSON.stringify({ message: 'not found' }), { status: 404 });
     };
@@ -63,10 +74,18 @@ test('DesktopBgHandler handles login, settings pinning, image.fetch, tab.capture
     assert.equal(settingsRes.data.serverUrl, 'https://grader.flyfly.top');
     assert.deepEqual(settingsRes.data.recentQuestionNos, ['1', '2']);
 
-    // image.fetch returns data URL and blocks non-http(s)
+    // image.fetch returns data URL, uses include for same-origin and omit for cross-origin, rejects >8MB & non-http(s)
     const imgRes = await handler.invoke({ cmd: 'image.fetch', url: 'https://img.example.com/paper.png' });
     assert.equal(imgRes.ok, true);
     assert.ok(imgRes.data.startsWith('data:image/png;base64,'));
+
+    const sameOriginImgRes = await handler.invoke({ cmd: 'image.fetch', url: 'https://ls.xiaoxianai.cn/img/paper.png' });
+    assert.equal(sameOriginImgRes.ok, true);
+    assert.ok(sameOriginImgRes.data.startsWith('data:image/png;base64,'));
+
+    const hugeImgRes = await handler.invoke({ cmd: 'image.fetch', url: 'https://img.example.com/huge.png' });
+    assert.equal(hugeImgRes.ok, false);
+    assert.match(hugeImgRes.error, /8MB/);
 
     const badImgRes = await handler.invoke({ cmd: 'image.fetch', url: 'file:///etc/passwd' });
     assert.equal(badImgRes.ok, false);
@@ -76,12 +95,12 @@ test('DesktopBgHandler handles login, settings pinning, image.fetch, tab.capture
     assert.equal(capRes.ok, true);
     assert.equal(capRes.data, 'data:image/png;base64,AAA=');
 
-    // console.open uses handoff code
+    // console.open uses handoff code with `to=` query param matching console HandoffPage
     const openRes = await handler.invoke({ cmd: 'console.open', path: '/credits' });
     assert.equal(openRes.ok, true);
     assert.equal(
       openedUrls[0],
-      'https://grader.flyfly.top/console/#/handoff?code=handoff-abc&next=%2Fcredits',
+      'https://grader.flyfly.top/console/#/handoff?code=handoff-abc&to=%2Fcredits',
     );
 
     // Unknown command rejected

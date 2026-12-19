@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { BgRequest, BgResponse, DesktopBridge, TabRequest } from '../../extension/src/shared/protocol';
+import { CONTENT_WORLD_ID } from './config';
 
 const bridge: DesktopBridge = {
   invoke<T = unknown>(req: BgRequest): Promise<BgResponse<T>> {
@@ -14,4 +15,4 @@ const bridge: DesktopBridge = {
   },
 };
 
-contextBridge.exposeInMainWorld('__easyGraderDesktop', bridge);
+contextBridge.exposeInIsolatedWorld(CONTENT_WORLD_ID, '__easyGraderDesktop', bridge);
