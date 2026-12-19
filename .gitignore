@@ -9,6 +9,8 @@ extension/dist/
 extension/dist-dev/
 extension/release/
 extension/store/*.zip
+desktop/dist/
+desktop/release/
 e2e/.cache/
 *.log
 *.tmp

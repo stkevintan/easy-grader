@@ -6,6 +6,7 @@ import type { Express } from 'express';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { AppModule } from './app.module';
+import { mountClientBundleRoutes } from './client-bundle';
 import { AppConfig, loadConfig } from './config';
 
 /** 扩展 ID 不固定（开发版每台机器不同），所以放行所有扩展来源；网页来源只放行配置的白名单 */
@@ -40,6 +41,8 @@ export function configureApp(app: INestApplication, cfg: AppConfig) {
     ex.useStaticAssets(consoleDir, { prefix: '/console/', index: 'index.html' });
     express.get('/console', (_req, res) => res.redirect('/console/'));
   }
+  const clientBundleDir = cfg.clientBundleDir || join(root, 'extension', 'dist');
+  mountClientBundleRoutes(express, clientBundleDir);
   const demo = cfg.demoDir || join(root, 'demo');
   if (cfg.serveDemo && existsSync(demo)) ex.useStaticAssets(demo, { prefix: '/demo/', index: 'index.html' });
 }

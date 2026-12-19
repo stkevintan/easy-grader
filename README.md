@@ -10,6 +10,7 @@
 | --- | --- |
 | `server/` | NestJS + SQLite 服务端：账号、额度、兑换码、AI 评分、适配预设；同时托管管理后台和演示页 |
 | `extension/` | Chrome / Edge MV3 扩展（TypeScript + esbuild） |
+| `desktop/` | Electron 桌面薄壳客户端：内置阅卷浏览器，从服务端 `/client/` 拉取 sha256 校验的前端脚本热更新，见 [desktop/README.md](desktop/README.md) |
 | `console/` | 控制台（TypeScript + React + Tailwind，Vite 构建，由服务端 `/console/` 提供）：老师的「我的」和管理员的「系统管理」；设计见 [docs/console-design.md](docs/console-design.md) |
 | `demo/` | 两个本地模拟阅卷页（输入框给分、打分板给分），用于没有真实平台账号时联调 |
 | `e2e/` | Playwright 端到端测试：真实 Chromium 加载扩展跑完整流程 |

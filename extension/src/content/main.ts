@@ -12,14 +12,24 @@ declare global {
 if (!window.__easyGrader && window.top === window) {
   const panel = new Panel();
   window.__easyGrader = panel;
-  chrome.runtime.onMessage.addListener((m: TabRequest, sender, sendResponse) => {
-    if (sender.id !== chrome.runtime.id) return false;
+  const dispatch = (m: TabRequest) => {
     if (m.cmd === 'panel.toggle') {
       panel.toggle();
-      sendResponse({ ok: true });
-    } else if (m.cmd === 'panel.status') {
-      sendResponse(panel.status());
+      return { ok: true };
     }
-    return false;
-  });
+    if (m.cmd === 'panel.status') {
+      return panel.status();
+    }
+    return undefined;
+  };
+  if (window.__easyGraderDesktop) {
+    window.__easyGraderDesktop.onCommand(dispatch);
+  } else if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener((m: TabRequest, sender, sendResponse) => {
+      if (sender.id !== chrome.runtime.id) return false;
+      const res = dispatch(m);
+      if (res !== undefined) sendResponse(res);
+      return false;
+    });
+  }
 }

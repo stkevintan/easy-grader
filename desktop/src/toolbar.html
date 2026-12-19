@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';"
+    />
+    <title>Easy Grader</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 48px;
+        overflow: hidden;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        background: #f8fafc;
+        color: #0f172a;
+        user-select: none;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 48px;
+        padding: 0 10px;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      button {
+        height: 30px;
+        padding: 0 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        background: #ffffff;
+        color: #1e293b;
+        font-size: 13px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:hover:not(:disabled) {
+        background: #f1f5f9;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      button.primary {
+        background: #2563eb;
+        border-color: #2563eb;
+        color: #ffffff;
+        font-weight: 500;
+      }
+      button.primary:hover {
+        background: #1d4ed8;
+      }
+      .nav-btn {
+        width: 30px;
+        padding: 0;
+        font-size: 14px;
+      }
+      form {
+        flex: 1;
+        min-width: 180px;
+        display: flex;
+      }
+      input[type='text'] {
+        width: 100%;
+        height: 30px;
+        padding: 0 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        background: #ffffff;
+        color: #0f172a;
+        font-size: 13px;
+        outline: none;
+      }
+      input[type='text']:focus {
+        border-color: #2563eb;
+        box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+      }
+      .quick {
+        display: flex;
+        gap: 4px;
+      }
+      .badge {
+        font-size: 12px;
+        color: #475569;
+        padding: 0 6px;
+        white-space: nowrap;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <button id="back" class="nav-btn" title="后退">←</button>
+      <button id="forward" class="nav-btn" title="前进">→</button>
+      <button id="reload" class="nav-btn" title="刷新">↻</button>
+      <form id="urlForm">
+        <input id="urlInput" type="text" placeholder="输入阅卷平台网址，按回车打开…" autocomplete="off" />
+      </form>
+      <div id="quickSites" class="quick"></div>
+      <button id="togglePanel" class="primary" title="打开或收起悬浮阅卷面板">阅卷面板</button>
+      <span id="bundleStatus" class="badge">加载中…</span>
+      <button id="checkUpdate" title="从服务端检查最新阅卷脚本">热更新</button>
+    </div>
+    <script>
+      const api = window.__egToolbar;
+      const backBtn = document.getElementById('back');
+      const forwardBtn = document.getElementById('forward');
+      const reloadBtn = document.getElementById('reload');
+      const urlForm = document.getElementById('urlForm');
+      const urlInput = document.getElementById('urlInput');
+      const quickEl = document.getElementById('quickSites');
+      const toggleBtn = document.getElementById('togglePanel');
+      const statusEl = document.getElementById('bundleStatus');
+      const updateBtn = document.getElementById('checkUpdate');
+
+      let quickRendered = false;
+
+      function render(state) {
+        if (!state) return;
+        backBtn.disabled = !state.canGoBack;
+        forwardBtn.disabled = !state.canGoForward;
+        reloadBtn.textContent = state.loading ? '✕' : '↻';
+        if (document.activeElement !== urlInput && state.url) {
+          urlInput.value = state.url;
+        }
+        statusEl.textContent = state.bundleStatus || (state.bundleVersion ? `v${state.bundleVersion}` : '未加载');
+
+        if (!quickRendered && Array.isArray(state.quickSites)) {
+          quickRendered = true;
+          quickEl.textContent = '';
+          for (const site of state.quickSites) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = site.label;
+            btn.addEventListener('click', () => api.navigate(site.url));
+            quickEl.appendChild(btn);
+          }
+        }
+      }
+
+      backBtn.addEventListener('click', () => api.back());
+      forwardBtn.addEventListener('click', () => api.forward());
+      reloadBtn.addEventListener('click', () => api.reload());
+      toggleBtn.addEventListener('click', () => api.togglePanel());
+      updateBtn.addEventListener('click', () => api.checkUpdate());
+      urlForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        api.navigate(urlInput.value);
+        urlInput.blur();
+      });
+
+      api.onState(render);
+      api.getState().then(render);
+    </script>
+  </body>
+</html>

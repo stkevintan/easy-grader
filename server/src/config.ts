@@ -54,6 +54,8 @@ export interface AppConfig {
   presetsDir: string;
   /** 控制台（console/dist）；为空则在仓库根目录查找 console/dist */
   consoleDir: string;
+  /** 桌面端热更新脚本目录（extension/dist）；为空则在仓库根目录查找 extension/dist */
+  clientBundleDir: string;
   /** 演示页静态文件目录；为空则在仓库根目录查找 */
   demoDir: string;
   /** 是否提供 /demo/ 演示阅卷页 */
@@ -213,6 +215,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     seedDemoPreset: bool(env.SEED_DEMO_PRESET, true),
     presetsDir: env.PRESETS_DIR ? resolve(env.PRESETS_DIR) : '',
     consoleDir: env.CONSOLE_DIR ? resolve(env.CONSOLE_DIR) : '',
+    clientBundleDir: env.CLIENT_BUNDLE_DIR ? resolve(env.CLIENT_BUNDLE_DIR) : '',
     demoDir: env.DEMO_DIR ? resolve(env.DEMO_DIR) : '',
     serveDemo: bool(env.SERVE_DEMO, true),
     rateLimit: {
