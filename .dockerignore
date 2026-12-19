@@ -8,8 +8,9 @@ research
 docs
 e2e/*
 !e2e/package.json
-extension/*
-!extension/package.json
+extension/release
+extension/store
+desktop
 tools/*
 !tools/package.json
 

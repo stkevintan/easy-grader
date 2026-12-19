@@ -25,11 +25,13 @@ COPY e2e/package.json e2e/
 COPY tools/package.json tools/
 COPY console/package.json console/
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile --filter easy-grader-server... --filter easy-grader-console...
+    pnpm install --frozen-lockfile --filter easy-grader-server... --filter easy-grader-console... --filter easy-grader-extension...
 
 COPY server/ server/
 COPY console/ console/
+COPY extension/ extension/
 RUN pnpm --filter easy-grader-console run build \
+ && pnpm --filter easy-grader-extension run build \
  && pnpm --filter easy-grader-server run build \
  && pnpm --filter easy-grader-server --prod deploy /out \
  && rm -rf /out/src /out/test /out/tsconfig*.json /out/Dockerfile /out/scripts /out/docker-compose.yml /out/.env*
@@ -41,6 +43,7 @@ ENV NODE_ENV=production \
     PORT=3000 \
     DB_PATH=/data/app.db \
     CONSOLE_DIR=/app/console \
+    CLIENT_BUNDLE_DIR=/app/client \
     DEMO_DIR=/app/demo \
     SERVE_DEMO=false \
     SEED_DEMO_PRESET=false
@@ -48,6 +51,7 @@ WORKDIR /app
 
 COPY --from=build --chown=node:node /out/ ./
 COPY --from=build --chown=node:node /repo/console/dist/ ./console/
+COPY --from=build --chown=node:node /repo/extension/dist/manifest.json /repo/extension/dist/insert.js /repo/extension/dist/content.js ./client/
 COPY --chown=node:node demo/ ./demo/
 
 # SQLite 数据库和自动生成的 JWT 密钥都放在 /data，挂卷持久化

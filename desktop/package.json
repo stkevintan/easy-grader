@@ -1,0 +1,59 @@
+{
+  "name": "easy-grader-desktop",
+  "version": "0.4.5",
+  "private": true,
+  "description": "Easy Grader 桌面薄壳客户端（内置阅卷浏览器 + 远端热更新）",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node build.mjs --lib-only && node --test test/*.test.mjs",
+    "start": "node build.mjs && electron .",
+    "pack:win": "node build.mjs && electron-builder --win",
+    "pack:mac": "node build.mjs && electron-builder --mac"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.3"
+  },
+  "build": {
+    "appId": "top.flyfly.easygrader",
+    "productName": "Easy Grader",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "!dist/lib/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "category": "public.app-category.education",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        }
+      ]
+    }
+  }
+}

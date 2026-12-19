@@ -6,6 +6,7 @@ on:
     paths:
       - 'server/**'
       - 'console/**'
+      - 'extension/**'
       - 'demo/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -49,14 +50,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Test server and console
+      - name: Test server, console, and extension
         run: |
           pnpm --filter easy-grader-server test
           pnpm --filter easy-grader-console test
+          pnpm --filter easy-grader-extension test
 
-      - name: Build console and server
+      - name: Build console, extension, and server
         run: |
           pnpm --filter easy-grader-console build
+          pnpm --filter easy-grader-extension build
           pnpm --filter easy-grader-server build
 
   publish-server:

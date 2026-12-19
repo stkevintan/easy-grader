@@ -281,8 +281,20 @@ export type BgRequest =
 
 export type BgResponse<T = unknown> = { ok: true; data: T } | { ok: false; error: string; status?: number };
 
-/** popup -> 内容脚本 */
+/** popup / 桌面工具栏 -> 内容脚本 */
 export type TabRequest = { cmd: 'panel.toggle' } | { cmd: 'panel.status' };
+
+/** Electron 桌面壳通过 contextBridge 暴露给内容脚本的最小桥接接口 */
+export interface DesktopBridge {
+  invoke<T = unknown>(req: BgRequest): Promise<BgResponse<T>>;
+  onCommand(handler: (req: TabRequest) => unknown): () => void;
+}
+
+declare global {
+  interface Window {
+    __easyGraderDesktop?: DesktopBridge;
+  }
+}
 
 /** background 转发的服务端错误；status 是 HTTP 状态码（0 表示连不上服务端） */
 export class BgError extends Error {
@@ -292,8 +304,11 @@ export class BgError extends Error {
 }
 
 export async function bg<T>(req: BgRequest): Promise<T> {
-  const res = (await chrome.runtime.sendMessage(req)) as BgResponse<T> | undefined;
-  if (!res) throw new Error('扩展后台没有响应，请刷新页面重试');
+  const desktop = typeof window !== 'undefined' ? window.__easyGraderDesktop : undefined;
+  const res = desktop
+    ? await desktop.invoke<T>(req)
+    : ((await chrome.runtime.sendMessage(req)) as BgResponse<T> | undefined);
+  if (!res) throw new Error(desktop ? '桌面客户端后台没有响应，请刷新页面重试' : '扩展后台没有响应，请刷新页面重试');
   if (!res.ok) throw new BgError(res.error, res.status);
   return res.data;
 }
