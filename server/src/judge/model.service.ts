@@ -18,8 +18,9 @@ export type PointLevel = 'full' | 'partial' | 'none';
  * 6：第一阶段识图附带题目/材料背景（严格隔离参考答案与评分标准），辅助辨认潦草专有名词与连笔字
  * 7：融合单阶段 + 老师改分原因/逐点改判回流校准示例（实测低分卷易受答案污染放水，8 起恢复两阶段隔离）
  * 8：恢复两阶段识图隔离（带题目背景）+ 保留老师改分原因回流 + 精简评分 JSON 输出提速 + Qwen/百炼 enable_thinking: false
+ * 9：紧凑评分 JSON 协议（单字母键 + 单行输出 + 省略 reasons/comment 由服务端按 points 派生），保持 q→m→l→d 逆向锚定与全部校验
  */
-export const PROMPT_VERSION = 8;
+export const PROMPT_VERSION = 9;
 
 /** 模型对评分标准中某一个点的判定；quote 必须能在转录文字里找到原文 */
 export interface VerdictPoint {
@@ -91,6 +92,16 @@ export function normalizeQuote(s: string): string {
   );
 }
 
+function parsePointLevel(raw: unknown, rawDelta: number): PointLevel {
+  if (typeof raw === 'string') {
+    const v = raw.trim().toLowerCase();
+    if (v === 'f' || v === 'full') return 'full';
+    if (v === 'p' || v === 'partial') return 'partial';
+    if (v === 'n' || v === 'none') return 'none';
+  }
+  return Number.isFinite(rawDelta) && rawDelta > 0 ? 'partial' : 'none';
+}
+
 /**
  * 解析模型回复。
  * source 是学生作答的权威文字（两阶段评分里就是第一阶段的转录）。
@@ -109,7 +120,7 @@ export function parseVerdict(
   const reasons = Array.isArray(j.reasons)
     ? j.reasons.filter((r): r is string => typeof r === 'string').map((r) => r.slice(0, 300)).slice(0, 10)
     : [];
-  const rawOcr = j.ocr_text ?? j.ocrText;
+  const rawOcr = j.o ?? j.ocr_text ?? j.ocrText;
   const hasOcrField = typeof rawOcr === 'string';
   if (requireOcr && !source && !hasOcrField) {
     throw new ModelOutputError('模型未返回 ocr_text 识别文本');
@@ -117,7 +128,7 @@ export function parseVerdict(
   const ocrText = str(rawOcr, 4000);
   // 单阶段（OCR_TWO_PASS=false）下，模型明确识别为空白卷时直接归零分、低置信度，不因缺少 points/score 抛 502
   if (!source && hasOcrField && isBlankOcr(ocrText)) {
-    const rawConf = num(j.confidence);
+    const rawConf = num(j.c ?? j.confidence);
     const confidence = Number.isFinite(rawConf) ? Math.min(Math.max(rawConf, 0), 0.3) : 0.2;
     return {
       score: 0,
@@ -168,23 +179,19 @@ export function parseVerdict(
   const unmatchedRubrics: string[] = [];
 
   const points: VerdictPoint[] = [];
-  if (Array.isArray(j.points)) {
-    for (const raw of j.points.slice(0, 12)) {
+  const rawPoints = Array.isArray(j.p) ? j.p : Array.isArray(j.points) ? j.points : null;
+  if (rawPoints) {
+    for (const raw of rawPoints.slice(0, 12)) {
       if (!raw || typeof raw !== 'object') continue;
       const p = raw as Record<string, unknown>;
-      const rawDelta = num(p.delta);
-      const level: PointLevel =
-        p.level === 'full' || p.level === 'partial' || p.level === 'none'
-          ? p.level
-          : Number.isFinite(rawDelta) && rawDelta > 0
-            ? 'partial'
-            : 'none';
-      const quote = str(p.quote, 300);
-      const missing = str(p.missing, 300);
+      const rawDelta = num(p.d ?? p.delta);
+      const level = parsePointLevel(p.l ?? p.level, rawDelta);
+      const quote = str(p.q ?? p.quote, 300);
+      const missing = str(p.m ?? p.missing, 300);
       const nQuote = normalizeQuote(quote);
       // 没有可对照的文字时无法校验，按原样接受；有转录时必须有原文引用
       const verified = level === 'none' || !quoteSource || (nQuote.length >= 2 && quoteSource.includes(nQuote));
-      const rubricKey = str(p.rubric, 32);
+      const rubricKey = str(p.r ?? p.rubric, 32);
 
       let delta: number;
       if (confirmedRubric) {
@@ -244,6 +251,21 @@ export function parseVerdict(
     score = snapScore(num(j.score), task.maxScore, task.scoreStep);
   }
 
+  // 紧凑协议下模型不重复输出 reasons，由服务端在未满分时从未满分的逐点判定直接派生，保留学情分析与扣分展示
+  if (!reasons.length && points.length && score < task.maxScore - 1e-6) {
+    for (const p of points) {
+      if (!p.verified || p.level === 'full') continue;
+      const miss = p.missing && p.missing !== '无' ? p.missing.trim() : '';
+      const prefix = p.rubric.trim();
+      if (miss) {
+        reasons.push(prefix ? `${prefix}：${miss}` : miss);
+      } else if (p.level === 'none') {
+        reasons.push(prefix ? `${prefix}：未得分` : '未得分');
+      }
+      if (reasons.length >= 10) break;
+    }
+  }
+
   const dropped = points.filter((p) => !p.verified && p.level !== 'none');
   if (dropped.length) {
     reasons.push(`未采信：${dropped.map((p) => p.rubric || '某点').join('、')} 的引用没有在答卷文字中找到，已不计分`);
@@ -252,7 +274,7 @@ export function parseVerdict(
     reasons.push(`未采信：${unmatchedRubrics.join('、')} 不在已确认采分点列表中，已不计分`);
   }
 
-  const conf = num(j.confidence);
+  const conf = num(j.c ?? j.confidence);
   let confidence = Number.isFinite(conf) ? Math.min(Math.max(conf > 1 ? conf / 100 : conf, 0), 1) : 0.5;
   const penaltyCount = dropped.length + unmatchedRubrics.length;
   if (penaltyCount) confidence = Math.round(Math.max(0.05, confidence - 0.1 * penaltyCount) * 100) / 100;
@@ -388,7 +410,7 @@ export function buildPrompt(
           return `- ${p.id}（${p.label || p.id}，满分 ${p.score} 分，${partialNote}）：${p.text}${ex}`;
         }),
         ruleDesc,
-        `points 数组中每条的 rubric 必须填写上面对应的要点编号（${confirmedRubric.points.map((p) => p.id).join('、')}），每个要点至多输出一条；最终总分由系统按你的 level 与采分点分值自动结算。`,
+        `p 数组中每条的 r 必须填写上面对应的要点编号（${confirmedRubric.points.map((p) => p.id).join('、')}），每个要点至多输出一条；最终总分由系统按你的 l（n/p/f）与采分点分值自动结算。`,
       ].join('\n'),
     );
   }
@@ -396,9 +418,9 @@ export function buildPrompt(
     parts.push(
       [
         '【评分标准的读法】',
-        '1. 零基默认 0 分：每个采分点初始默认为 none（0 分）。只有从答卷中找到确凿原文证据，且语义精准命中该要点句核心要求时才可给分；严禁替学生脑补潜在意图，严禁给辛苦分、同情分或“沾一点边就给满分”。',
-        '2. 先挑刺，再定档（逆向锚定）：对每个采分点，先摘录原文 quote；若未达满分，在 missing 中简明写清缺失点（≤25字，缺了哪个核心概念或是否空泛套话），确无缺陷填 ""，再判定 level（none / partial / full）与 delta。',
-        '3. 严打空泛套话：仅写万能模板、空洞抒情或笼统表态（如“表达了深深的思念/赞美”“突出了人物形象”等）而未落到具体内容、核心关键词或材料依据的，判 none（0 分）或至多 partial，绝不给 full。',
+        '1. 零基默认 0 分：每个采分点初始默认为 n（0 分）。只有从答卷中找到确凿原文证据，且语义精准命中该要点句核心要求时才可给分；严禁替学生脑补潜在意图，严禁给辛苦分、同情分或“沾一点边就给满分”。',
+        '2. 先挑刺，再定档（逆向锚定）：对每个采分点，先摘录原文 q；若未达满分，在 m 中简明写清缺失点（≤15字，缺了哪个核心概念或是否空泛套话），确无缺陷则省略 m，再判定 l（n=0分 / p=部分分 / f=满分）与 d（分值）。',
+        '3. 严打空泛套话：仅写万能模板、空洞抒情或笼统表态（如“表达了深深的思念/赞美”“突出了人物形象”等）而未落到具体内容、核心关键词或材料依据的，判 n（0 分）或至多 p，绝不给 f。',
         '4. 公正底线与典型事例：每个标准点由“要点句”和解释组成，评分标准里用“如……”举的典型事例同样可作为命中依据；措辞不同但确凿命中要点句核心语义的应公正给分，不得因机械字面差异误杀，但绝不可把同一句话拆成多个点重复计分。',
       ].join('\n'),
     );
@@ -422,7 +444,7 @@ export function buildPrompt(
       [
         '【已转录的答卷文字】',
         transcript,
-        '这段文字由独立的转录环节逐字生成，□ 表示无法辨认。评分时学生作答内容以这段文字为准，不要重新逐字识别图片，也不要根据评分标准补全其中没有的词；ocr_text 字段留空字符串。',
+        '这段文字由独立的转录环节逐字生成，□ 表示无法辨认。评分时学生作答内容以这段文字为准，不要重新逐字识别图片，也不要根据评分标准补全其中没有的词；无需输出原文转录字段。',
       ].join('\n'),
     );
   } else if (ocrKeywords?.trim()) {
@@ -439,18 +461,18 @@ export function buildPrompt(
       '要求：',
       transcript
         ? '1. 学生作答内容以【已转录的答卷文字】为准，不要从图片重新识别或补全文字。'
-        : '1. 先逐字识别答卷内容；看不清的地方用 □ 代替，不要臆测，不要自动纠正学生的错别字。',
-      '2. 逐条对照评分标准输出 points，每条严格按 quote → missing → level → delta 顺序思考并输出（先找原文、未达满分则在 missing 简写缺失≤25字、满分项 missing 填空串 ""，最后定档给分）。',
+        : '1. 先逐字识别答卷内容放入 o 字段；看不清的地方用 □ 代替，不要臆测，不要自动纠正学生的错别字。',
+      '2. 逐条对照评分标准输出 p 数组，每条严格按 r → q → m → l → d 顺序思考并输出：先摘录原文短片段 q（无对应原文可省略 q）；未满分时在 m 简写缺失≤15字（满分项省略 m）；最后定档 l（"f"=满分/"p"=部分分/"n"=0分）与分值 d。',
       transcript
-        ? '3. 每个 full / partial 点的 quote 必须从【已转录的答卷文字】中原文摘录一段连续文字；没有对应原文时 quote 留空、missing 写明未提及、level 写 none、delta 写 0。不得改写、拼接或从图片中另找。'
-        : '3. 每个 full / partial 点的 quote 必须从你识别出的答卷文字中原文摘录一段连续文字；没有对应原文时不得给分。',
+        ? '3. 每个 f / p 点的 q 必须从【已转录的答卷文字】中原文摘录一段连续短语（能定位即可，不必摘整句）；没有对应原文时省略 q、m 写明未提及、l 写 "n"、d 写 0。不得改写、拼接或从图片中另找。'
+        : '3. 每个 f / p 点的 q 必须从你识别出的答卷文字中原文摘录一段连续短语；没有对应原文时不得给分。',
       '4. 坚持零基举证：不给辛苦分和同情分，不因字数多或套话通顺就放水，也不要因为措辞不同但确凿命中核心语义就误扣。',
       '5. 总分由各点按评分标准汇总（如“答任意三点得满分”），不要重复计算同一个点。',
-      '6. 答卷空白、与题目无关或无法辨认时给 0 分，并把 confidence 设低。',
-      '7. 只输出一个紧凑 JSON 对象（reasons 仅写扣分或关键得分简述、每条≤20字；comment ≤25字），不要输出任何其他文字：',
+      '6. 答卷空白、与题目无关或无法辨认时给 0 分，并把 c（置信度）设低。',
+      '7. 只输出一行极简 JSON（无换行、无多余空格、不输出 reasons/comment 或任何其他文字）：',
       transcript
-        ? `{"points": [{"rubric": "${exampleRubricId}", "quote": "转录文字中的连续原文片段，无则留空", "missing": "仅未满分时简述缺失（≤25字），满分填空串", "level": "none", "delta": 0}], "confidence": 0到1之间的数字, "reasons": ["扣分或关键得分简述（≤20字）"], "comment": "一句话评语（≤25字）"}`
-        : `{"points": [{"rubric": "${exampleRubricId}", "quote": "识别文字中的连续原文片段，无则留空", "missing": "仅未满分时简述缺失（≤25字），满分填空串", "level": "none", "delta": 0}], "confidence": 0到1之间的数字, "ocr_text": "识别出的答卷文字", "reasons": ["扣分或关键得分简述（≤20字）"], "comment": "一句话评语（≤25字）"}`,
+        ? `{"p":[{"r":"${exampleRubricId}","q":"连续原文短语","m":"未满分缺失≤15字，满分省略此键","l":"n","d":0}],"c":0.9}`
+        : `{"o":"识别出的答卷文字","p":[{"r":"${exampleRubricId}","q":"连续原文短语","m":"未满分缺失≤15字，满分省略此键","l":"n","d":0}],"c":0.9}`,
     ].join('\n'),
   );
   return parts.join('\n\n');

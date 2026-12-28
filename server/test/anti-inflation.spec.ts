@@ -15,15 +15,15 @@ const makeConfirmedRubric = (rule: Rubric['rule'] = { kind: 'sum' }): Rubric => 
   confirmedAt: '2026-12-18T00:00:00.000Z',
 });
 
-describe('两阶段阅卷防放水机制 (PROMPT_VERSION 8)', () => {
+describe('两阶段阅卷防放水机制 (PROMPT_VERSION 9)', () => {
   it('buildOcrPrompt 明确禁止自动纠正学生错别字', () => {
     const prompt = buildOcrPrompt();
     expect(prompt).toContain('错别字');
     expect(prompt).toContain('严禁自动纠正');
   });
 
-  it('buildPrompt 使用零基举证、先挑刺后定档顺序、精简 JSON 提示，并仅在 confirmedAt 存在时注入结构化采分点', () => {
-    expect(PROMPT_VERSION).toBe(8);
+  it('buildPrompt 使用零基举证、先挑刺后定档顺序、紧凑单行 JSON 协议，并仅在 confirmedAt 存在时注入结构化采分点', () => {
+    expect(PROMPT_VERSION).toBe(9);
     const baseTask = {
       subject: '语文',
       maxScore: 4,
@@ -42,12 +42,12 @@ describe('两阶段阅卷防放水机制 (PROMPT_VERSION 8)', () => {
     expect(unconfirmedPrompt).toContain('零基默认 0 分');
     expect(unconfirmedPrompt).toContain('先挑刺，再定档');
     expect(unconfirmedPrompt).toContain('严打空泛套话');
-    expect(unconfirmedPrompt).toContain('满分填空串');
-    // JSON 示例中 quote → missing → level → delta 严格按逆向锚定顺序排列
-    const qIdx = unconfirmedPrompt.indexOf('"quote"');
-    const mIdx = unconfirmedPrompt.indexOf('"missing"');
-    const lIdx = unconfirmedPrompt.indexOf('"level"');
-    const dIdx = unconfirmedPrompt.indexOf('"delta"');
+    expect(unconfirmedPrompt).toContain('省略 m');
+    // JSON 示例中 q → m → l → d 严格按逆向锚定顺序排列
+    const qIdx = unconfirmedPrompt.indexOf('"q"');
+    const mIdx = unconfirmedPrompt.indexOf('"m"');
+    const lIdx = unconfirmedPrompt.indexOf('"l"');
+    const dIdx = unconfirmedPrompt.indexOf('"d"');
     expect(qIdx).toBeGreaterThan(-1);
     expect(qIdx).toBeLessThan(mIdx);
     expect(mIdx).toBeLessThan(lIdx);
@@ -62,6 +62,53 @@ describe('两阶段阅卷防放水机制 (PROMPT_VERSION 8)', () => {
     expect(confirmedPrompt).toContain('p1（①，满分 2 分，可给 partial 部分分）');
     expect(confirmedPrompt).toContain('p2（②，满分 2 分，不可给部分分，仅能判 none 或 full）');
     expect(confirmedPrompt).toContain('取得分最高的 2 个要点计分');
+  });
+
+  it('parseVerdict 支持紧凑单字母键协议并从未满分点自动派生 reasons', () => {
+    const task = {
+      maxScore: 4,
+      scoreStep: 1,
+      rubricPoints: makeConfirmedRubric({ kind: 'best', n: 2 }),
+    };
+    const transcript = '诗句表达了思乡之情，同时运用了对比手法。';
+    const compactReply = JSON.stringify({
+      p: [
+        { r: 'p1', q: '表达了思乡之情', l: 'f', d: 2 },
+        { r: 'p2', m: '未提及羁旅孤寂', l: 'n', d: 0 },
+        { r: 'p3', q: '运用了对比手法', m: '未说明对比作用', l: 'p', d: 1 },
+      ],
+      c: 0.92,
+    });
+
+    const v = parseVerdict(compactReply, task, 'qwen4-max', transcript);
+    expect(v.score).toBe(3);
+    expect(v.confidence).toBe(0.92);
+    expect(v.comment).toBe('');
+    expect(v.points).toEqual([
+      { rubric: 'p1', level: 'full', delta: 2, quote: '表达了思乡之情', verified: true },
+      { rubric: 'p2', level: 'none', delta: 0, quote: '', missing: '未提及羁旅孤寂', verified: true },
+      { rubric: 'p3', level: 'partial', delta: 1, quote: '运用了对比手法', missing: '未说明对比作用', verified: true },
+    ]);
+    // 满分点 p1 不进入 reasons，仅未满分点自动派生
+    expect(v.reasons).toEqual(['p2：未提及羁旅孤寂', 'p3：未说明对比作用']);
+
+    // best(2) 已拿满分 (4/4) 时，未作答的可选点 p2 不应派生为扣分 reasons
+    const fullBestReply = JSON.stringify({
+      p: [
+        { r: 'p1', q: '表达了思乡之情', l: 'f', d: 2 },
+        { r: 'p2', m: '未提及羁旅孤寂', l: 'n', d: 0 },
+        { r: 'p3', q: '运用了对比手法', l: 'f', d: 2 },
+      ],
+      c: 0.95,
+    });
+    const vFullBest = parseVerdict(fullBestReply, task, 'qwen4-max', transcript);
+    expect(vFullBest.score).toBe(4);
+    expect(vFullBest.reasons).toEqual([]);
+
+    // 单阶段紧凑键 o 识别空白卷
+    const compactBlank = parseVerdict(JSON.stringify({ o: '（空白）', p: [], c: 0.8 }), task, 'qwen4-max', '', true);
+    expect(compactBlank.score).toBe(0);
+    expect(compactBlank.confidence).toBeLessThanOrEqual(0.3);
   });
 
   it('parseVerdict 在已确认 rubricPoints 下按 level 硬算分，防超额加分、重复计分与非法部分分', () => {
