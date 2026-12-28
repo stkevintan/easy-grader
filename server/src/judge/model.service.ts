@@ -251,8 +251,8 @@ export function parseVerdict(
     score = snapScore(num(j.score), task.maxScore, task.scoreStep);
   }
 
-  // 紧凑协议下模型不重复输出 reasons，由服务端从未满分的逐点判定直接派生，保留学情分析与扣分展示
-  if (!reasons.length && points.length) {
+  // 紧凑协议下模型不重复输出 reasons，由服务端在未满分时从未满分的逐点判定直接派生，保留学情分析与扣分展示
+  if (!reasons.length && points.length && score < task.maxScore - 1e-6) {
     for (const p of points) {
       if (!p.verified || p.level === 'full') continue;
       const miss = p.missing && p.missing !== '无' ? p.missing.trim() : '';

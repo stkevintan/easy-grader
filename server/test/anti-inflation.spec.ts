@@ -92,6 +92,19 @@ describe('两阶段阅卷防放水机制 (PROMPT_VERSION 9)', () => {
     // 满分点 p1 不进入 reasons，仅未满分点自动派生
     expect(v.reasons).toEqual(['p2：未提及羁旅孤寂', 'p3：未说明对比作用']);
 
+    // best(2) 已拿满分 (4/4) 时，未作答的可选点 p2 不应派生为扣分 reasons
+    const fullBestReply = JSON.stringify({
+      p: [
+        { r: 'p1', q: '表达了思乡之情', l: 'f', d: 2 },
+        { r: 'p2', m: '未提及羁旅孤寂', l: 'n', d: 0 },
+        { r: 'p3', q: '运用了对比手法', l: 'f', d: 2 },
+      ],
+      c: 0.95,
+    });
+    const vFullBest = parseVerdict(fullBestReply, task, 'qwen4-max', transcript);
+    expect(vFullBest.score).toBe(4);
+    expect(vFullBest.reasons).toEqual([]);
+
     // 单阶段紧凑键 o 识别空白卷
     const compactBlank = parseVerdict(JSON.stringify({ o: '（空白）', p: [], c: 0.8 }), task, 'qwen4-max', '', true);
     expect(compactBlank.score).toBe(0);
