@@ -3,39 +3,94 @@
  * 用 data/traces 里保存的评分记录做离线评测。
  *
  * 用法（在 server/ 目录下）：
- *   pnpm bench                          # 汇总统计：耗时、思考 token、和老师最终分的偏差
- *   pnpm bench --json                   # 额外输出 dataset.jsonl，方便喂给别的评测脚本
- *   pnpm bench --replay=none --limit=20 # 用保存的图片和提示词，改用 none 重新跑 20 份
- *   pnpm bench --replay=low --limit=20  # 对照组
+ *   pnpm bench                                            # 汇总统计：耗时、思考 token、和老师最终分的偏差
+ *   pnpm bench --task=3 --human-only --dedupe             # 按题号/老师确认/唯一卷面筛选统计
+ *   pnpm bench --json                                     # 额外输出 dataset.jsonl，方便喂给别的评测脚本
+ *   pnpm bench --eval --matrix=qwen-4:qwen-4,qwen-4:default --task=3
+ *                                                         # 用编译后的真实 ModelService 跑多模型组合横评
+ *   pnpm bench --eval --ocr=qwen-4 --scoring=default --limit=15 --save
+ *   pnpm bench --replay=none --limit=20                   # 旧版单次提示词重放（评估不同 reasoning_effort）
  *
- * 需要先在 .env 里打开 SAVE_TRACES=true，并让老师正常确认过分数（finalScore）。
- * replay 会真实调用模型、消耗额度，必须显式指定。
+ * 需要先打开 SAVE_TRACES=true，并让老师正常确认过分数（finalScore）。
+ * --eval / --replay 会真实调用模型、消耗额度，必须显式指定。
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
+import {
+  avg,
+  fmt,
+  formatComparisonTable,
+  parseArgs,
+  parseMatrix,
+  pct,
+  resolveProfileConfig,
+  selectSamples,
+  summarizeEvalRun,
+} from './bench-lib.cjs';
 
-const args = Object.fromEntries(
-  process.argv
-    .slice(2)
-    .map((a) => {
-      const m = a.match(/^--([^=]+)(?:=(.*))?$/);
-      return m ? [m[1], m[2] ?? true] : [a, true];
-    }),
-);
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const serverRoot = resolve(__dirname, '..');
+const args = parseArgs(process.argv.slice(2));
+
+if (args.help) {
+  console.log(`用法：node scripts/bench.mjs [选项]
+
+统计与导出：
+  --dir=<path>                trace 目录（默认 TRACE_DIR 或 data/traces）
+  --db=<path>                 SQLite 数据库路径（默认 DB_PATH 或 data/app.db）
+  --task=<id>                 仅筛选指定 taskId
+  --human-only                仅保留老师人工确认的样本（--eval 模式默认开启，可用 --no-human-only 关闭）
+  --dedupe                    按 (taskId, imageSha256) 去重保留最新确认（--eval 模式默认开启）
+  --limit=<N>                 最多取前 N 份样本
+  --json                      导出 dataset.jsonl 到 trace 目录（或 --out=<path>）
+
+全链路模型组合横评（需先 pnpm build）：
+  --eval                      运行当前 dist/ModelService 全链路评测（两阶段隔离 + JSON 校验）
+  --matrix=<a:b,c:d>          横向对比多组 ocr:scoring 模型方案（如 qwen-4:qwen-4,qwen-4:default）
+  --ocr=<profile>             指定识图模型方案（不传则取数据库全局 ocr_model 或 default）
+  --scoring=<profile>         指定评分模型方案（不传则取数据库全局 scoring_model 或 default）
+  --concurrency=<N>           并发数（默认 1，串行更真实反映 Prompt Cache 命中）
+  --save / --out=<path>       将评测明细与汇总 JSON 写入文件
+
+旧版单次重放：
+  --replay=<none|low|off>     用保存的 prompt 原样重放单次请求
+`);
+  process.exit(0);
+}
 
 function readEnv(file) {
   const out = {};
   if (!existsSync(file)) return out;
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (m) out[m[1]] = m[2];
+    if (!m) continue;
+    const raw = m[2].trim();
+    const quoted = raw.match(/^(['"])(.*)\1$/);
+    out[m[1]] = quoted ? quoted[2] : raw;
   }
   return out;
 }
 
-const env = readEnv(resolve('.env'));
-const traceDir = resolve(args.dir || env.TRACE_DIR || 'data/traces');
+function parsePositiveInt(raw, flagName) {
+  if (raw == null || raw === false) return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    console.error(`参数 --${flagName}=${raw} 必须是正整数`);
+    process.exit(1);
+  }
+  return n;
+}
+
+const dotEnv = readEnv(resolve('.env'));
+const env = { ...dotEnv, ...process.env };
+const traceDir = resolve(typeof args.dir === 'string' ? args.dir : (env.TRACE_DIR || 'data/traces'));
+const dbPath = resolve(typeof args.db === 'string' ? args.db : (env.DB_PATH || 'data/app.db'));
+const taskFilter = parsePositiveInt(args.task, 'task');
+const limitFilter = parsePositiveInt(args.limit, 'limit') ?? Infinity;
 
 function loadTraces() {
   if (!existsSync(traceDir)) {
@@ -55,31 +110,76 @@ function loadTraces() {
   return traces.sort((a, b) => a.recordId - b.recordId);
 }
 
-function loadLabels(traces) {
-  const dbPath = resolve(env.DB_PATH || 'data/app.db');
-  if (!existsSync(dbPath)) return new Map();
+function loadDbContext(traces) {
+  const labels = new Map();
+  const tasks = new Map();
+  const dbProfiles = new Map();
+  const activeFlags = { ocr: 'default', scoring: 'default' };
+  if (!existsSync(dbPath)) return { labels, tasks, dbProfiles, activeFlags };
+
   const db = new Database(dbPath, { readonly: true });
-  const ids = traces.map((t) => t.recordId);
-  const map = new Map();
   try {
-    const stmt = db.prepare('SELECT id, finalScore, autoSubmitted FROM judge_records WHERE id = ?');
-    for (const id of ids) {
-      const r = stmt.get(id);
-      if (r) map.set(id, { finalScore: r.finalScore, autoSubmitted: !!r.autoSubmitted });
+    const recStmt = db.prepare(
+      'SELECT id, taskId, imageSha256, aiScore, finalScore, autoSubmitted, confirmedAt, correctionReason, correctionNote FROM judge_records WHERE id = ?',
+    );
+    for (const t of traces) {
+      const r = recStmt.get(t.recordId);
+      if (r) {
+        labels.set(t.recordId, {
+          taskId: r.taskId,
+          imageSha256: r.imageSha256,
+          aiScore: r.aiScore,
+          finalScore: r.finalScore,
+          autoSubmitted: !!r.autoSubmitted,
+          confirmedAt: r.confirmedAt,
+          correctionReason: r.correctionReason ?? null,
+          correctionNote: r.correctionNote ?? '',
+        });
+      }
+    }
+
+    for (const row of db.prepare('SELECT * FROM tasks').all()) {
+      tasks.set(row.id, {
+        ...row,
+        exam: row.exam ? JSON.parse(row.exam) : {},
+        question: row.question ? JSON.parse(row.question) : {},
+        majorInput: row.majorInput ? JSON.parse(row.majorInput) : {},
+        rubricPoints: row.rubricPoints ? JSON.parse(row.rubricPoints) : null,
+      });
+    }
+
+    try {
+      for (const row of db.prepare('SELECT * FROM model_profiles').all()) {
+        dbProfiles.set(row.name, row);
+      }
+    } catch {
+      /* 旧库可能无 model_profiles 表 */
+    }
+
+    try {
+      const rows = db
+        .prepare("SELECT flagKey, value FROM feature_flag_overrides WHERE scope = 'global' AND flagKey IN ('ocr_model', 'scoring_model')")
+        .all();
+      for (const r of rows) {
+        let parsed = r.value;
+        try {
+          parsed = JSON.parse(r.value);
+        } catch {
+          /* keep raw string */
+        }
+        if (typeof parsed === 'string' && parsed.trim()) {
+          if (r.flagKey === 'ocr_model') activeFlags.ocr = parsed.trim();
+          if (r.flagKey === 'scoring_model') activeFlags.scoring = parsed.trim();
+        }
+      }
+    } catch {
+      /* 旧库可能无 feature_flag_overrides 表 */
     }
   } finally {
     db.close();
   }
-  return map;
+  return { labels, tasks, dbProfiles, activeFlags };
 }
-
-const pct = (xs, p) => {
-  if (!xs.length) return NaN;
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor((s.length - 1) * p))];
-};
-const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
-const fmt = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : '-');
 
 function latencyStats(rows) {
   const ms = rows.map((r) => r.latencyMs).filter(Number.isFinite);
@@ -87,7 +187,6 @@ function latencyStats(rows) {
 }
 
 function tokenStats(rows) {
-  // 有多次采样时按每次调用统计，不然会把 3 次采样的 token 少算成 1 次
   const responses = rows.flatMap((r) =>
     r.samples?.length ? r.samples.map((s) => s.response).filter(Boolean) : [r.response],
   );
@@ -96,7 +195,6 @@ function tokenStats(rows) {
   return `思考 token avg ${fmt(avg(rt), 0)} p50 ${fmt(pct(rt, 0.5), 0)}；输出 token avg ${fmt(avg(ct), 0)}（按单次调用统计）`;
 }
 
-/** 有 finalScore 的样本：AI 分与老师最终分的偏差 */
 function accuracy(rows, labels, scoreOf = (r) => r.verdict?.score) {
   const pairs = rows
     .map((r) => {
@@ -131,7 +229,7 @@ function printAccuracy(label, a) {
   if (a.manualN) console.log(`    仅人工确认的 ${a.manualN} 份：完全一致 ${fmt(a.manualExact * 100)}%  MAE ${fmt(a.manualMae, 2)}`);
 }
 
-function summarize(traces) {
+function summarize(traces, labels) {
   const ok = traces.filter((t) => t.verdict && t.response);
   const bad = traces.filter((t) => t.error);
   const byEffort = new Map();
@@ -139,7 +237,6 @@ function summarize(traces) {
     const k = t.modelConfig?.reasoningEffort ?? '?';
     byEffort.set(k, [...(byEffort.get(k) ?? []), t]);
   }
-  const labels = loadLabels(traces);
   console.log(`trace 总数 ${traces.length}：成功 ${ok.length}，失败 ${bad.length}`);
   const byPrompt = new Map();
   for (const t of traces) {
@@ -164,14 +261,16 @@ function summarize(traces) {
 }
 
 function writeDataset(traces, labels) {
-  const out = join(traceDir, 'dataset.jsonl');
+  const out = typeof args.out === 'string' ? resolve(args.out) : join(traceDir, 'dataset.jsonl');
   const lines = traces
     .filter((t) => t.verdict)
     .map((t) => {
       const l = labels.get(t.recordId);
       return JSON.stringify({
         recordId: t.recordId,
+        taskId: l?.taskId ?? t.task?.id ?? null,
         image: join(traceDir, t.image.file),
+        imageSha256: l?.imageSha256 ?? t.image?.sha256 ?? null,
         promptVersion: t.promptVersion ?? null,
         prompt: t.prompt,
         task: t.task,
@@ -186,10 +285,212 @@ function writeDataset(traces, labels) {
         latencyMs: t.latencyMs,
         finalScore: l?.finalScore ?? null,
         autoSubmitted: l?.autoSubmitted ?? null,
+        correctionReason: l?.correctionReason ?? null,
+        correctionNote: l?.correctionNote ?? '',
       });
     });
   writeFileSync(out, lines.join('\n') + '\n');
   console.log(`\n已写出 ${out}（${lines.length} 条）`);
+}
+
+async function runPool(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const idx = next++;
+      if (idx >= items.length) break;
+      results[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/** 用编译后的真实 ModelService 跑多模型组合横评（不写库、不落盘 trace） */
+async function evaluateMatrix(traces, dbCtx) {
+  const distModel = join(serverRoot, 'dist', 'judge', 'model.service.js');
+  const distConfig = join(serverRoot, 'dist', 'config.js');
+  if (!existsSync(distModel) || !existsSync(distConfig)) {
+    console.error(`未找到编译产物 ${distModel}，请先在 server/ 目录运行 pnpm build`);
+    process.exit(1);
+  }
+
+  for (const [k, v] of Object.entries(dotEnv)) {
+    if (!(k in process.env)) process.env[k] = v;
+  }
+  const req = createRequire(import.meta.url);
+  const { ModelService } = req(distModel);
+  const { loadConfig } = req(distConfig);
+  const cfg = loadConfig();
+
+  const humanOnly = args['human-only'] !== false;
+  const dedupe = args.dedupe !== false;
+  const concurrency = parsePositiveInt(args.concurrency, 'concurrency') ?? 1;
+  const samples = selectSamples(traces, dbCtx.labels, {
+    taskId: taskFilter,
+    humanOnly,
+    dedupe,
+    limit: limitFilter,
+    hasImage: (t) => Boolean(t.image?.file && existsSync(join(traceDir, t.image.file))),
+  });
+
+  if (!samples.length) {
+    console.error('没有符合条件的带图样本（可尝试去掉 --task 或加上 --no-human-only）');
+    process.exit(1);
+  }
+
+  const pairs = parseMatrix(args, dbCtx.activeFlags);
+  const profileMap = new Map();
+  const getProfileCfg = (name) => {
+    if (!profileMap.has(name)) {
+      profileMap.set(name, resolveProfileConfig(name, cfg.model, cfg.modelProfiles, dbCtx.dbProfiles));
+    }
+    return profileMap.get(name);
+  };
+
+  console.log(
+    `\n=== 全链路模型横评 ===\n样本：${samples.length} 份（humanOnly=${humanOnly}, dedupe=${dedupe}, twoPass=${cfg.ocr.twoPass}, concurrency=${concurrency}）`,
+  );
+  console.log(`组合：${pairs.map((p) => p.label).join('  |  ')}\n`);
+
+  const stageStore = new AsyncLocalStorage();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const hasImage = typeof init?.body === 'string' && init.body.includes('"image_url"');
+    const t0 = Date.now();
+    const res = await origFetch(url, init);
+    const dt = Date.now() - t0;
+    const log = stageStore.getStore();
+    if (!log) return res;
+    const text = await res.text();
+    try {
+      const j = JSON.parse(text);
+      const u = j.usage || {};
+      const cached = u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens ?? 0;
+      log.push({
+        hasImage,
+        dt,
+        promptTokens: u.prompt_tokens ?? null,
+        completionTokens: u.completion_tokens ?? null,
+        cachedTokens: Number.isFinite(cached) ? cached : 0,
+      });
+    } catch {
+      log.push({ hasImage, dt, promptTokens: null, completionTokens: null, cachedTokens: 0 });
+    }
+    return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+
+  const fakeTrace = { save: () => {} };
+  const fakeProfiles = {
+    config: (name = 'default') => getProfileCfg(name),
+    isKnownTextOnly: (name) => {
+      const row = dbCtx.dbProfiles.get(name);
+      return Boolean(row && row.visionCheckedAt && !row.visionOk);
+    },
+  };
+  const svc = new ModelService(cfg, fakeTrace, fakeProfiles);
+
+  const reportRuns = [];
+  try {
+    for (const pair of pairs) {
+      console.log(`--- 运行组合：${pair.label} ---`);
+      const rows = await runPool(samples, concurrency, async ({ trace, label, taskId }, idx) => {
+        const task = (taskId != null && dbCtx.tasks.get(taskId)) || trace.task;
+        const imgPath = join(traceDir, trace.image.file);
+        const mime = trace.image.mime || (imgPath.endsWith('.png') ? 'image/png' : imgPath.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
+        const dataUrl = `data:${mime};base64,${readFileSync(imgPath).toString('base64')}`;
+        const sha = label?.imageSha256 || trace.image.sha256 || '';
+        const gt = Number.isFinite(label?.finalScore) ? label.finalScore : null;
+        const stages = [];
+        const t0 = Date.now();
+        try {
+          const verdict = await stageStore.run(stages, () =>
+            svc.grade(task, dataUrl, sha, trace.recordId, [], { ocrProfile: pair.ocr, scoringProfile: pair.scoring }),
+          );
+          const totalMs = Date.now() - t0;
+          const ocrCalls = cfg.ocr.twoPass ? stages.filter((s) => s.hasImage) : [];
+          const scoreCalls = cfg.ocr.twoPass ? stages.filter((s) => !s.hasImage) : stages;
+          const sum = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) : NaN);
+          const maxNum = (xs) => (xs.length ? Math.max(...xs) : NaN);
+          const row = {
+            recordId: trace.recordId,
+            taskId,
+            gt,
+            pred: verdict.score,
+            diff: gt != null ? verdict.score - gt : null,
+            totalMs,
+            ocrMs: sum(ocrCalls.map((s) => s.dt)),
+            scoreMs: sum(scoreCalls.map((s) => s.dt)),
+            ocrOutTok: sum(ocrCalls.map((s) => s.completionTokens).filter(Number.isFinite)),
+            scoreOutTok: sum(scoreCalls.map((s) => s.completionTokens).filter(Number.isFinite)),
+            ocrCached: maxNum(ocrCalls.map((s) => s.cachedTokens).filter(Number.isFinite)),
+            scoreCached: maxNum(scoreCalls.map((s) => s.cachedTokens).filter(Number.isFinite)),
+            ocrText: (verdict.ocrText || '').replace(/\s+/g, ' ').slice(0, 100),
+            comment: (verdict.comment || '').replace(/\s+/g, ' ').slice(0, 100),
+          };
+          const mark = gt == null ? '' : row.diff === 0 ? ' ✓' : ` ✗(gt=${gt})`;
+          console.log(`  [${idx + 1}/${samples.length}] #${trace.recordId} pred=${verdict.score}${mark} ${(totalMs / 1000).toFixed(2)}s`);
+          return row;
+        } catch (e) {
+          const totalMs = Date.now() - t0;
+          console.log(`  [${idx + 1}/${samples.length}] #${trace.recordId} 失败：${e.message}`);
+          return {
+            recordId: trace.recordId,
+            taskId,
+            gt,
+            pred: NaN,
+            diff: null,
+            totalMs,
+            error: e.message,
+          };
+        }
+      });
+
+      const summary = summarizeEvalRun(pair.label, rows);
+      reportRuns.push({ pair, summary, rows });
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  console.log('\n=== 横向对比汇总 ===\n');
+  console.log(formatComparisonTable(reportRuns.map((r) => r.summary)));
+
+  for (const { pair, summary } of reportRuns) {
+    console.log(`\n--- 偏差/失败明细：${pair.label}（${summary.mismatches.length} 条）---`);
+    if (!summary.mismatches.length) {
+      console.log('  无偏差');
+      continue;
+    }
+    for (const m of summary.mismatches) {
+      if (m.error) {
+        console.log(`  #${m.recordId} (task ${m.taskId}) ERROR: ${m.error}`);
+      } else {
+        const sign = m.diff > 0 ? `+${m.diff}` : String(m.diff);
+        console.log(`  #${m.recordId} (task ${m.taskId}) gt=${m.gt} pred=${m.pred} (${sign}) | OCR: ${m.ocrText} | 评语: ${m.comment}`);
+      }
+    }
+  }
+
+  if (args.save || typeof args.out === 'string') {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const outPath = typeof args.out === 'string' ? resolve(args.out) : join(traceDir, `eval-${stamp}.json`);
+    writeFileSync(
+      outPath,
+      JSON.stringify(
+        {
+          createdAt: new Date().toISOString(),
+          sampleCount: samples.length,
+          options: { taskId: taskFilter, humanOnly, dedupe, twoPass: cfg.ocr.twoPass, concurrency },
+          runs: reportRuns,
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    console.log(`\n已写出评测报告：${outPath}`);
+  }
 }
 
 /** 用保存的图片和提示词重新调用模型，评估不同思考强度 */
@@ -237,7 +538,6 @@ async function replay(traces, effort, limit) {
         const end = content.lastIndexOf('}');
         parsed = JSON.parse(content.slice(start, end + 1));
         if (Array.isArray(parsed.points) && parsed.points.length) {
-          // 新格式：分数由逐点 delta 汇总（这里不做引用校验，评测只看分数分布）
           score = parsed.points.reduce((s, p) => s + (Number(p.delta) || 0), 0);
         } else {
           score = parsed.score;
@@ -279,10 +579,22 @@ async function replay(traces, effort, limit) {
 }
 
 const traces = loadTraces();
-summarize(traces);
-const labels = loadLabels(traces);
-if (args.json) writeDataset(traces, labels);
-if (args.replay) {
-  const effort = args.replay === true ? 'low' : String(args.replay);
-  await replay(traces, effort, Number(args.limit) || Infinity);
+const dbCtx = loadDbContext(traces);
+const isEval = Boolean(args.eval || args.matrix || args.ocr || args.scoring);
+
+if (isEval) {
+  await evaluateMatrix(traces, dbCtx);
+} else {
+  const filtered = selectSamples(traces, dbCtx.labels, {
+    taskId: Number.isFinite(taskFilter) ? taskFilter : null,
+    humanOnly: args['human-only'] === true,
+    dedupe: args.dedupe === true,
+    limit: limitFilter,
+  }).map((s) => s.trace);
+  summarize(filtered, dbCtx.labels);
+  if (args.json) writeDataset(filtered, dbCtx.labels);
+  if (args.replay) {
+    const effort = args.replay === true ? 'low' : String(args.replay);
+    await replay(filtered, effort, limitFilter);
+  }
 }
