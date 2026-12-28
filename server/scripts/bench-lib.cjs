@@ -99,8 +99,19 @@ function resolveProfileConfig(name, baseModel, envProfiles = {}, dbProfiles = ne
  * 筛选与去重评测样本：
  * - 按 taskId 过滤（若指定）
  * - humanOnly 时仅保留老师人工确认（非 autoSubmitted 且有 finalScore）
- * - dedupe 时按 (taskId, imageSha256) 去重，保留 recordId 最大的最新确认版本
+ * - dedupe 时按 (taskId, imageSha256) 去重，优先保留已确认且 confirmedAt 最新的记录（时间相同或均未确认时取 recordId 更大者）
  */
+function isPreferredSample(candidate, current) {
+  const cTime = candidate.label?.confirmedAt ? new Date(candidate.label.confirmedAt).getTime() : NaN;
+  const curTime = current.label?.confirmedAt ? new Date(current.label.confirmedAt).getTime() : NaN;
+  const cConfirmed = Number.isFinite(cTime);
+  const curConfirmed = Number.isFinite(curTime);
+  if (cConfirmed && !curConfirmed) return true;
+  if (!cConfirmed && curConfirmed) return false;
+  if (cConfirmed && curConfirmed && cTime !== curTime) return cTime > curTime;
+  return candidate.trace.recordId > current.trace.recordId;
+}
+
 function selectSamples(traces, labels, opts = {}) {
   const { taskId = null, humanOnly = false, dedupe = false, limit = Infinity, hasImage = null } = opts;
   const filtered = [];
@@ -123,7 +134,8 @@ function selectSamples(traces, labels, opts = {}) {
     for (const item of filtered) {
       const sha = item.label?.imageSha256 || item.trace.image?.sha256 || '';
       const key = sha ? `${item.taskId ?? 'x'}:${sha}` : `rec:${item.trace.recordId}`;
-      byKey.set(key, item);
+      const prev = byKey.get(key);
+      if (!prev || isPreferredSample(item, prev)) byKey.set(key, item);
     }
     selected = [...byKey.values()].sort((a, b) => a.trace.recordId - b.trace.recordId);
   }
@@ -184,7 +196,7 @@ function formatComparisonTable(summaries) {
     const ocrP50 = `${fmt(s.ocrMs.p50 / 1000, 2)}s`;
     const scoreP50 = `${fmt(s.scoreMs.p50 / 1000, 2)}s`;
     const tok = `${fmt(s.scoreOutTok.avg, 0)} / ${fmt(s.scoreOutTok.p50, 0)}`;
-    const cache = `${s.ocrCache.hits}/${s.ocrCache.total} | ${s.scoreCache.hits}/${s.scoreCache.total}`;
+    const cache = `${s.ocrCache.hits}/${s.ocrCache.total} / ${s.scoreCache.hits}/${s.scoreCache.total}`;
     const errSuffix = s.errorCount ? ` (err:${s.errorCount})` : '';
     return `| ${s.pair}${errSuffix} | ${exact} | ${w1} | ${mae} | ${bias} | ${tot} | ${ocrP50} | ${scoreP50} | ${tok} | ${cache} |`;
   });

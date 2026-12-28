@@ -77,7 +77,7 @@ function readEnv(file) {
 
 function parsePositiveInt(raw, flagName) {
   if (raw == null || raw === false) return null;
-  const n = Number(raw);
+  const n = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
   if (!Number.isInteger(n) || n <= 0) {
     console.error(`参数 --${flagName}=${raw} 必须是正整数`);
     process.exit(1);
@@ -322,7 +322,14 @@ async function evaluateMatrix(traces, dbCtx) {
   const req = createRequire(import.meta.url);
   const { ModelService } = req(distModel);
   const { loadConfig } = req(distConfig);
-  const cfg = loadConfig();
+  const cfg = loadConfig({
+    ...process.env,
+    DB_PATH: dbPath,
+    JWT_SECRET:
+      process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 32
+        ? process.env.JWT_SECRET
+        : 'bench-ephemeral-jwt-secret-00000000',
+  });
 
   const humanOnly = args['human-only'] !== false;
   const dedupe = args.dedupe !== false;
@@ -348,6 +355,16 @@ async function evaluateMatrix(traces, dbCtx) {
     }
     return profileMap.get(name);
   };
+  for (const pair of pairs) {
+    const names = cfg.ocr.twoPass ? [pair.ocr, pair.scoring] : [pair.scoring];
+    for (const name of names) {
+      const p = getProfileCfg(name);
+      if (!p.baseUrl || !p.apiKey || !p.name) {
+        console.error(`模型方案 "${name}" 缺少 baseUrl / apiKey / name，无法执行离线评测（避免落入 mock 假分）`);
+        process.exit(1);
+      }
+    }
+  }
 
   console.log(
     `\n=== 全链路模型横评 ===\n样本：${samples.length} 份（humanOnly=${humanOnly}, dedupe=${dedupe}, twoPass=${cfg.ocr.twoPass}, concurrency=${concurrency}）`,
@@ -360,23 +377,26 @@ async function evaluateMatrix(traces, dbCtx) {
     const hasImage = typeof init?.body === 'string' && init.body.includes('"image_url"');
     const t0 = Date.now();
     const res = await origFetch(url, init);
-    const dt = Date.now() - t0;
     const log = stageStore.getStore();
     if (!log) return res;
     const text = await res.text();
+    const t1 = Date.now();
+    const dt = t1 - t0;
     try {
       const j = JSON.parse(text);
       const u = j.usage || {};
       const cached = u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens ?? 0;
       log.push({
         hasImage,
+        startMs: t0,
+        endMs: t1,
         dt,
         promptTokens: u.prompt_tokens ?? null,
         completionTokens: u.completion_tokens ?? null,
         cachedTokens: Number.isFinite(cached) ? cached : 0,
       });
     } catch {
-      log.push({ hasImage, dt, promptTokens: null, completionTokens: null, cachedTokens: 0 });
+      log.push({ hasImage, startMs: t0, endMs: t1, dt, promptTokens: null, completionTokens: null, cachedTokens: 0 });
     }
     return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
   };
@@ -408,11 +428,18 @@ async function evaluateMatrix(traces, dbCtx) {
           const verdict = await stageStore.run(stages, () =>
             svc.grade(task, dataUrl, sha, trace.recordId, [], { ocrProfile: pair.ocr, scoringProfile: pair.scoring }),
           );
+          if (verdict.model === 'mock') {
+            throw new Error('模型返回了 mock 结果（缺少有效模型凭据）');
+          }
           const totalMs = Date.now() - t0;
           const ocrCalls = cfg.ocr.twoPass ? stages.filter((s) => s.hasImage) : [];
           const scoreCalls = cfg.ocr.twoPass ? stages.filter((s) => !s.hasImage) : stages;
           const sum = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) : NaN);
           const maxNum = (xs) => (xs.length ? Math.max(...xs) : NaN);
+          const stageWallMs = (calls) => {
+            if (!calls.length) return NaN;
+            return Math.max(0, Math.max(...calls.map((c) => c.endMs)) - Math.min(...calls.map((c) => c.startMs)));
+          };
           const row = {
             recordId: trace.recordId,
             taskId,
@@ -420,8 +447,10 @@ async function evaluateMatrix(traces, dbCtx) {
             pred: verdict.score,
             diff: gt != null ? verdict.score - gt : null,
             totalMs,
-            ocrMs: sum(ocrCalls.map((s) => s.dt)),
-            scoreMs: sum(scoreCalls.map((s) => s.dt)),
+            ocrMs: stageWallMs(ocrCalls),
+            scoreMs: stageWallMs(scoreCalls),
+            ocrReqMs: sum(ocrCalls.map((s) => s.dt)),
+            scoreReqMs: sum(scoreCalls.map((s) => s.dt)),
             ocrOutTok: sum(ocrCalls.map((s) => s.completionTokens).filter(Number.isFinite)),
             scoreOutTok: sum(scoreCalls.map((s) => s.completionTokens).filter(Number.isFinite)),
             ocrCached: maxNum(ocrCalls.map((s) => s.cachedTokens).filter(Number.isFinite)),
@@ -589,7 +618,7 @@ if (isEval) {
     taskId: Number.isFinite(taskFilter) ? taskFilter : null,
     humanOnly: args['human-only'] === true,
     dedupe: args.dedupe === true,
-    limit: limitFilter,
+    limit: args.replay ? Infinity : limitFilter,
   }).map((s) => s.trace);
   summarize(filtered, dbCtx.labels);
   if (args.json) writeDataset(filtered, dbCtx.labels);

@@ -61,24 +61,28 @@ describe('bench-lib 离线评测工具逻辑', () => {
     ]);
   });
 
-  it('selectSamples 按 taskId、人工确认与 (taskId, imageSha256) 去重保留最新确认记录', () => {
+  it('selectSamples 按 taskId、人工确认与 (taskId, imageSha256) 去重，优先最新 confirmedAt 且已确认优先于未确认', () => {
     const traces = [
-      { recordId: 1, task: { id: 3 }, image: { sha256: 'sha-a', file: '1.jpg' } },
-      { recordId: 2, task: { id: 3 }, image: { sha256: 'sha-a', file: '2.jpg' } }, // 同图更新的确认记录
+      { recordId: 1, task: { id: 3 }, image: { sha256: 'sha-a', file: '1.jpg' } }, // 旧 recordId，但重新确认时间最新
+      { recordId: 2, task: { id: 3 }, image: { sha256: 'sha-a', file: '2.jpg' } }, // 新 recordId，确认时间较早
       { recordId: 3, task: { id: 3 }, image: { sha256: 'sha-b', file: '3.jpg' } }, // 自动提交，应被 humanOnly 过滤
       { recordId: 4, task: { id: 2 }, image: { sha256: 'sha-a', file: '4.jpg' } }, // 不同 taskId
-      { recordId: 5, task: { id: 3 }, image: { sha256: 'sha-c', file: '5.jpg' } }, // 未确认
+      { recordId: 5, task: { id: 3 }, image: { sha256: 'sha-a', file: '5.jpg' } }, // 更新但未确认
     ];
     const labels = new Map<number, Record<string, unknown>>([
-      [1, { taskId: 3, imageSha256: 'sha-a', finalScore: 1, autoSubmitted: false, confirmedAt: '2026-12-18' }],
-      [2, { taskId: 3, imageSha256: 'sha-a', finalScore: 2, autoSubmitted: false, confirmedAt: '2026-12-19' }],
-      [3, { taskId: 3, imageSha256: 'sha-b', finalScore: 2, autoSubmitted: true, confirmedAt: '2026-12-19' }],
-      [4, { taskId: 2, imageSha256: 'sha-a', finalScore: 4, autoSubmitted: false, confirmedAt: '2026-12-19' }],
-      [5, { taskId: 3, imageSha256: 'sha-c', finalScore: null, autoSubmitted: false, confirmedAt: null }],
+      [1, { taskId: 3, imageSha256: 'sha-a', finalScore: 2, autoSubmitted: false, confirmedAt: '2026-12-20T10:00:00Z' }],
+      [2, { taskId: 3, imageSha256: 'sha-a', finalScore: 1, autoSubmitted: false, confirmedAt: '2026-12-19T10:00:00Z' }],
+      [3, { taskId: 3, imageSha256: 'sha-b', finalScore: 2, autoSubmitted: true, confirmedAt: '2026-12-19T10:00:00Z' }],
+      [4, { taskId: 2, imageSha256: 'sha-a', finalScore: 4, autoSubmitted: false, confirmedAt: '2026-12-19T10:00:00Z' }],
+      [5, { taskId: 3, imageSha256: 'sha-a', finalScore: null, autoSubmitted: false, confirmedAt: null }],
     ]);
 
-    const selected = lib.selectSamples(traces, labels, { taskId: 3, humanOnly: true, dedupe: true });
-    expect(selected.map((s) => s.trace.recordId)).toEqual([2]);
+    const humanSelected = lib.selectSamples(traces, labels, { taskId: 3, humanOnly: true, dedupe: true });
+    expect(humanSelected.map((s) => s.trace.recordId)).toEqual([1]);
+
+    // 关闭 humanOnly 时，未确认的新记录 (#5) 也不得覆盖已确认记录 (#1)
+    const allSelected = lib.selectSamples(traces, labels, { taskId: 3, humanOnly: false, dedupe: true });
+    expect(allSelected.map((s) => s.trace.recordId)).toEqual([1, 3]);
   });
 
   it('resolveProfileConfig 按 base -> env -> db 覆盖并规范化 baseUrl 与 sampleCount', () => {
@@ -132,13 +136,19 @@ describe('bench-lib 离线评测工具逻辑', () => {
 
     const table = lib.formatComparisonTable([summary]);
     expect(table).toContain('| qwen-4 -> qwen-4 (err:1) | 1/2 (50.0%) | 100.0% | 0.500 | +0.50 |');
-    expect(table).toContain('| 2/2 | 1/2 |');
+    expect(table).toContain('| 2/2 / 1/2 |');
+    for (const line of table.split('\n')) {
+      expect(line.split('|').length - 2).toBe(10);
+    }
   });
 
   it('CLI 端到端冒烟：--help 与本地 trace/db 汇总导出正常', () => {
     const script = resolve(__dirname, '../scripts/bench.mjs');
     const helpOut = execFileSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
     expect(helpOut).toContain('--matrix=');
+
+    // 空格传参（--task 3）不应被静默强转为 task=1，应报错退出
+    expect(() => execFileSync(process.execPath, [script, '--task', '3'], { stdio: 'pipe' })).toThrow();
 
     const dir = mkdtempSync(join(tmpdir(), 'eg-bench-'));
     try {
