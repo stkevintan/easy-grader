@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { APP_CONFIG, AppConfig } from '../config';
 import type { GradingTask } from '../entities';
@@ -79,6 +79,12 @@ const IMAGE_EXT: Record<string, string> = {
   'image/webp': 'webp',
 };
 
+const EXT_MIME: [string, string][] = [
+  ['jpg', 'image/jpeg'],
+  ['png', 'image/png'],
+  ['webp', 'image/webp'],
+];
+
 /**
  * 把一次评分完整落盘，供离线评测 / 回归测试使用：
  *   data/traces/<recordId>-<sha>.json   题目、提示词、模型输出、思考过程、解析结果
@@ -97,6 +103,24 @@ export class TraceService {
 
   get enabled(): boolean {
     return this.cfg.saveTraces;
+  }
+
+  /** 查找某条评分记录已落盘的答卷原图（不受当前 saveTraces 开关影响，历史已存原图仍可读取） */
+  async findImage(recordId: number, imageSha256: string): Promise<{ path: string; mime: string } | null> {
+    if (!Number.isInteger(recordId) || recordId <= 0 || !/^[0-9a-f]{12,64}$/i.test(imageSha256)) {
+      return null;
+    }
+    const base = `${recordId}-${imageSha256.slice(0, 12)}`;
+    for (const [ext, mime] of EXT_MIME) {
+      const p = join(this.cfg.traceDir, `${base}.${ext}`);
+      try {
+        await access(p);
+        return { path: p, mime };
+      } catch {
+        // 继续尝试下一个扩展名
+      }
+    }
+    return null;
   }
 
   async save(input: TraceInput): Promise<void> {

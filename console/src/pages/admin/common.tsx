@@ -47,19 +47,73 @@ export function LinkBtn({ danger, onClick, children }: { danger?: boolean; onCli
   );
 }
 
+export interface SortSpec {
+  field: string;
+  dir: 'asc' | 'desc';
+}
+
 export interface Column<T> {
   title: string;
   render: (row: T) => ReactNode;
   wrap?: boolean;
+  /** 传入后表头可点击排序 */
+  sortKey?: string;
 }
 
-export function Table<T>({ cols, rows, rowKey, empty = '暂无数据' }: { cols: Column<T>[]; rows: T[]; rowKey: (r: T) => string | number; empty?: string }) {
+export function Table<T>({
+  cols,
+  rows,
+  rowKey,
+  empty = '暂无数据',
+  sorts,
+  onSortClick,
+}: {
+  cols: Column<T>[];
+  rows: T[];
+  rowKey: (r: T) => string | number;
+  empty?: string;
+  sorts?: SortSpec[];
+  onSortClick?: (field: string, additive: boolean) => void;
+}) {
   if (!rows.length) return <Empty text={empty} />;
   return (
     <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
       <table className="w-full text-sm">
         <thead className="bg-slate-50 text-left text-xs text-slate-500 dark:bg-slate-800">
-          <tr>{cols.map((c) => <th key={c.title} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{c.title}</th>)}</tr>
+          <tr>
+            {cols.map((c) => {
+              const sortIdx = c.sortKey && sorts ? sorts.findIndex((s) => s.field === c.sortKey) : -1;
+              const sortSpec = sortIdx >= 0 && sorts ? sorts[sortIdx] : null;
+              const ariaSort = sortSpec ? (sortSpec.dir === 'asc' ? 'ascending' : 'descending') : c.sortKey ? 'none' : undefined;
+              return (
+                <th key={c.title} scope="col" aria-sort={ariaSort} className="whitespace-nowrap px-3 py-2 font-medium">
+                  {c.sortKey && onSortClick ? (
+                    <button
+                      type="button"
+                      onClick={(e) => onSortClick(c.sortKey!, e.shiftKey)}
+                      title="点击排序，按住 Shift 点击可叠加多级排序"
+                      className={cn(
+                        'inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-100',
+                        Boolean(sortSpec) && 'font-semibold text-brand',
+                      )}
+                    >
+                      <span>{c.title}</span>
+                      <span className="text-[11px] leading-none">
+                        {sortSpec ? (sortSpec.dir === 'asc' ? '↑' : '↓') : '↕'}
+                      </span>
+                      {sortSpec && sorts && sorts.length > 1 && (
+                        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-brand/15 px-1 text-[10px] font-semibold text-brand">
+                          {sortIdx + 1}
+                        </span>
+                      )}
+                    </button>
+                  ) : (
+                    c.title
+                  )}
+                </th>
+              );
+            })}
+          </tr>
         </thead>
         <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
           {rows.map((r) => (
@@ -96,22 +150,28 @@ export function ListPage<T>({
   title,
   toolbar,
   search,
+  headerExtra,
   query,
   cols,
   rowKey,
   empty,
   page,
   onPage,
+  sorts,
+  onSortClick,
 }: {
   title: string;
   toolbar?: ReactNode;
   search?: ReactNode;
+  headerExtra?: ReactNode;
   query: { data?: T[] | { items: T[]; total: number; page: number; pageSize: number }; isLoading: boolean; error: unknown };
   cols: Column<T>[];
   rowKey: (r: T) => string | number;
   empty?: string;
   page?: number;
   onPage?: (p: number) => void;
+  sorts?: SortSpec[];
+  onSortClick?: (field: string, additive: boolean) => void;
 }) {
   const d = query.data;
   const rows = d ? (Array.isArray(d) ? d : d.items) : [];
@@ -123,8 +183,13 @@ export function ListPage<T>({
         <span className="flex-1" />
         {toolbar}
       </div>
+      {headerExtra}
       <ErrorText error={query.error} />
-      {query.isLoading ? <Empty text="加载中…" /> : !query.error && <Table cols={cols} rows={rows} rowKey={rowKey} empty={empty} />}
+      {query.isLoading ? (
+        <Empty text="加载中…" />
+      ) : (
+        !query.error && <Table cols={cols} rows={rows} rowKey={rowKey} empty={empty} sorts={sorts} onSortClick={onSortClick} />
+      )}
       {d && !Array.isArray(d) && onPage && (
         <div className="flex items-center justify-between text-sm text-slate-500">
           <span>共 {d.total} 条</span>
