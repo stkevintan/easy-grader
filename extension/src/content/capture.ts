@@ -5,7 +5,13 @@
 import type { PicConfig, ViewportRect } from '../shared/adapter-config';
 import { bg, type TaskImageOptions } from '../shared/protocol';
 import { cropRectToPixels, normalizeCropRect } from './image-ops';
-import { isVisible, PANEL_HOST_ID, queryAll } from './dom';
+import { isVisible, LAYOUT_OVERLAY_ID, PANEL_HOST_ID, queryAll } from './dom';
+import {
+  computeElementVisibleCrop,
+  computeElementVisibleRect,
+  normalizePixelRect,
+  unionViewportRects,
+} from './layout-geometry';
 
 export class CaptureError extends Error {}
 
@@ -56,22 +62,42 @@ export function backgroundUrl(el: Element): string | null {
 
 let panelHideCount = 0;
 let savedPanelVisibility = '';
+let savedOverlayVisibility = '';
 
-/** 截屏前临时隐藏扩展面板宿主并在完成后恢复，避免浮窗遮挡答卷笔迹；支持并发截屏引用计数 */
-async function captureTabWithoutPanel(): Promise<HTMLImageElement> {
+/** 是否正在执行隐藏浮窗后的整页截屏（供 showLayoutOverlay 避免在截屏期间插入可见覆盖层） */
+export function isCapturingTab(): boolean {
+  return panelHideCount > 0;
+}
+
+/** 截屏前临时隐藏扩展面板宿主与 AI 高亮覆盖层并在完成后恢复，避免浮窗/虚线框污染截图；支持并发引用计数与节点重建 */
+export async function captureTabWithoutPanel(): Promise<HTMLImageElement> {
   const host = document.getElementById(PANEL_HOST_ID);
-  if (host) {
-    if (panelHideCount === 0) savedPanelVisibility = host.style.visibility;
-    panelHideCount++;
-    host.style.visibility = 'hidden';
+  const overlay = document.getElementById(LAYOUT_OVERLAY_ID);
+  if (panelHideCount === 0) {
+    savedPanelVisibility = host ? host.style.visibility : '';
+    savedOverlayVisibility = overlay ? overlay.style.visibility : '';
+  }
+  panelHideCount++;
+  if (host) host.style.visibility = 'hidden';
+  if (overlay) overlay.style.visibility = 'hidden';
+  if (host || overlay) {
     await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  }
+  // 兜底：若 rAF 期间有新 overlay 被插入，确保其在截屏前处于隐藏状态
+  const curOverlay = document.getElementById(LAYOUT_OVERLAY_ID);
+  if (curOverlay && curOverlay.style.visibility !== 'hidden') {
+    curOverlay.style.visibility = 'hidden';
+    await new Promise<void>((r) => requestAnimationFrame(() => r()));
   }
   try {
     return await loadImage(await bg<string>({ cmd: 'tab.capture' }));
   } finally {
-    if (host) {
-      panelHideCount = Math.max(0, panelHideCount - 1);
-      if (panelHideCount === 0) host.style.visibility = savedPanelVisibility;
+    panelHideCount = Math.max(0, panelHideCount - 1);
+    if (panelHideCount === 0) {
+      const curHost = document.getElementById(PANEL_HOST_ID);
+      if (curHost) curHost.style.visibility = savedPanelVisibility;
+      const latestOverlay = document.getElementById(LAYOUT_OVERLAY_ID);
+      if (latestOverlay) latestOverlay.style.visibility = savedOverlayVisibility;
     }
   }
 }
@@ -95,33 +121,68 @@ async function fromRegion(el: Element): Promise<string> {
   return c.toDataURL('image/png');
 }
 
-async function readOne(el: HTMLElement, type: PicConfig['type']): Promise<string> {
+/** 将图片按归一化子区域裁剪（用于仅保留元素在视口/容器内的真实可见部分） */
+async function cropDataUrlByRect(dataUrl: string, rect: ViewportRect): Promise<string> {
+  const img = await loadImage(dataUrl);
+  const { sx, sy, sw, sh } = cropRectToPixels(rect, img.naturalWidth, img.naturalHeight);
+  const c = document.createElement('canvas');
+  c.width = sw;
+  c.height = sh;
+  const ctx = c.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+  return c.toDataURL('image/png');
+}
+
+async function readOne(el: HTMLElement, type: PicConfig['type'], useVisibleCrop = false): Promise<string> {
   if (type === 'region') return fromRegion(el);
+  let targetEl: Element = el;
+  let rawDataUrl: string;
   if (type === 'background') {
     const url = backgroundUrl(el);
     if (!url) throw new CaptureError('该元素没有背景图片');
-    return fromUrl(url);
-  }
-  if (type === 'canvas') {
+    rawDataUrl = await fromUrl(url);
+  } else if (type === 'canvas') {
     const canvas = el instanceof HTMLCanvasElement ? el : el.querySelector('canvas');
     if (!canvas) throw new CaptureError('答卷区域里没有 canvas');
+    targetEl = canvas;
     try {
-      return canvas.toDataURL('image/png');
+      rawDataUrl = canvas.toDataURL('image/png');
     } catch {
       // 画布被跨域图片污染读不到像素时，直接退回可见区截图，不下载可能裁切/权限不一致的原图
+      const { visiblePixelRect } = computeElementVisibleRect(canvas);
+      if (useVisibleCrop && visiblePixelRect) {
+        return fromViewportRect(normalizePixelRect(visiblePixelRect, window.innerWidth, window.innerHeight));
+      }
       return fromRegion(canvas);
     }
+  } else {
+    const img = el instanceof HTMLImageElement ? el : el.querySelector('img');
+    if (!img) throw new CaptureError('答卷区域里没有图片');
+    targetEl = img;
+    if (!img.complete || !img.naturalWidth) await new Promise((r) => img.addEventListener('load', r, { once: true }));
+    const src = img.currentSrc || img.src;
+    if (src.startsWith('data:image/')) {
+      rawDataUrl = src;
+    } else {
+      try {
+        rawDataUrl = pixelsOf(img, img.naturalWidth, img.naturalHeight);
+      } catch {
+        rawDataUrl = await fromUrl(src);
+      }
+    }
   }
-  const img = el instanceof HTMLImageElement ? el : el.querySelector('img');
-  if (!img) throw new CaptureError('答卷区域里没有图片');
-  if (!img.complete || !img.naturalWidth) await new Promise((r) => img.addEventListener('load', r, { once: true }));
-  const src = img.currentSrc || img.src;
-  if (src.startsWith('data:image/')) return src;
-  try {
-    return pixelsOf(img, img.naturalWidth, img.naturalHeight);
-  } catch {
-    return fromUrl(src);
+
+  if (useVisibleCrop) {
+    const { pixelRect, visiblePixelRect } = computeElementVisibleRect(targetEl);
+    if (!visiblePixelRect) {
+      throw new CaptureError('答卷元素当前不在可见区域内，请滚动至可见位置或重新识别答卷区域');
+    }
+    const crop = computeElementVisibleCrop(pixelRect, visiblePixelRect);
+    if (crop) return cropDataUrlByRect(rawDataUrl, crop);
   }
+  return rawDataUrl;
 }
 
 /** 拼接（支持纵向/横向）、先裁剪再限宽缩放、转 JPEG */
@@ -252,13 +313,38 @@ async function fromViewportRect(rect: ViewportRect): Promise<string> {
   return c.toDataURL('image/png');
 }
 
+function resolveEffectiveStitch(cfg: PicConfig, opts?: Pick<TaskImageOptions, 'stitch'>): 'vertical' | 'horizontal' {
+  if (opts?.stitch === 'horizontal') return 'horizontal';
+  if (opts?.stitch === 'vertical') return 'vertical';
+  return cfg.stitch === 'horizontal' ? 'horizontal' : 'vertical';
+}
+
+/** 计算多个同位叠加元素的真实可见区并集（用于 overlay 模式直接截所见合成图）；命中元素但均不在可见区时返回 null */
+function overlayUnionRect(els: HTMLElement[], fallback?: ViewportRect): ViewportRect | null {
+  if (!els.length) return fallback ?? null;
+  const vw = Math.max(1, window.innerWidth);
+  const vh = Math.max(1, window.innerHeight);
+  const rects: ViewportRect[] = [];
+  for (const el of els) {
+    const { visiblePixelRect } = computeElementVisibleRect(el);
+    if (visiblePixelRect) rects.push(normalizePixelRect(visiblePixelRect, vw, vh));
+  }
+  return unionViewportRects(rects);
+}
+
 export async function captureAnswer(cfg: PicConfig, opts?: TaskImageOptions): Promise<string> {
   if (cfg.type === 'region' && cfg.rect) {
     return compose([await fromViewportRect(cfg.rect)], opts);
   }
+  const els = await waitForPics(cfg, 3000);
+  if (cfg.stitch === 'overlay') {
+    const union = overlayUnionRect(els, cfg.rect);
+    if (!union) throw new CaptureError('答卷元素当前不在可见区域内，请滚动至可见位置或重新识别答卷区域');
+    return compose([await fromViewportRect(union)], opts);
+  }
   const parts: string[] = [];
-  for (const el of await waitForPics(cfg, 3000)) parts.push(await readOne(el, cfg.type));
-  return compose(parts, opts);
+  for (const el of els) parts.push(await readOne(el, cfg.type, cfg.useVisibleCrop));
+  return compose(parts, { ...opts, stitch: resolveEffectiveStitch(cfg, opts) });
 }
 
 /** 抓取答卷原始未裁剪拼接图（用于预览与拖拽框选切题），支持切换纵/横拼接实时预览 */
@@ -266,12 +352,20 @@ export async function captureAnswerPreview(
   cfg: PicConfig,
   opts?: Pick<TaskImageOptions, 'stitch'>,
 ): Promise<{ dataUrl: string; count: number }> {
+  const stitch = resolveEffectiveStitch(cfg, opts);
   if (cfg.type === 'region' && cfg.rect) {
-    const dataUrl = await compose([await fromViewportRect(cfg.rect)], { stitch: opts?.stitch });
+    const dataUrl = await compose([await fromViewportRect(cfg.rect)], { stitch });
     return { dataUrl, count: 1 };
   }
+  const els = await waitForPics(cfg, 3000);
+  if (cfg.stitch === 'overlay') {
+    const union = overlayUnionRect(els, cfg.rect);
+    if (!union) throw new CaptureError('答卷元素当前不在可见区域内，请滚动至可见位置或重新识别答卷区域');
+    const dataUrl = await compose([await fromViewportRect(union)], { stitch });
+    return { dataUrl, count: els.length };
+  }
   const parts: string[] = [];
-  for (const el of await waitForPics(cfg, 3000)) parts.push(await readOne(el, cfg.type));
-  const dataUrl = await compose(parts, { stitch: opts?.stitch });
+  for (const el of els) parts.push(await readOne(el, cfg.type, cfg.useVisibleCrop));
+  const dataUrl = await compose(parts, { stitch });
   return { dataUrl, count: parts.length };
 }

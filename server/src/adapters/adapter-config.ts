@@ -6,6 +6,7 @@
  * 所有选择器均为 CSS 选择器，按数组顺序依次尝试，取第一个命中的。
  */
 export type PicType = 'img' | 'canvas' | 'background' | 'region';
+export type PicStitch = 'vertical' | 'horizontal' | 'overlay';
 export type ScoreMode = 'input' | 'buttons';
 export type ClickType = 'click' | 'events';
 
@@ -24,6 +25,12 @@ export interface PicConfig {
   multiple: boolean;
   /** type='region' 时可选的网页视口框选范围（归一化 0~1），存在时直接按该矩形截取可见区 */
   rect?: ViewportRect;
+  /** 多元素组合方式：vertical 纵向（默认）、horizontal 横向、overlay 同位叠加截可见区合成 */
+  stitch?: PicStitch;
+  /** 是否按元素在祖先容器与视口中的真实可见交集比例裁剪（避免抓取不可见/被裁切部分） */
+  useVisibleCrop?: boolean;
+  /** 窗口尺寸变化（resize）时是否自动触发 AI 重新扫描并弹窗确认 */
+  autoDetectOnResize?: boolean;
 }
 
 export interface TextSource {
@@ -99,6 +106,15 @@ export function validateAdapterConfig(v: unknown): string | null {
     ) {
       return 'pics.rect 不合法';
     }
+  }
+  if (c.pics.stitch !== undefined && !['vertical', 'horizontal', 'overlay'].includes(c.pics.stitch)) {
+    return 'pics.stitch 不合法';
+  }
+  if (c.pics.useVisibleCrop !== undefined && typeof c.pics.useVisibleCrop !== 'boolean') {
+    return 'pics.useVisibleCrop 必须是布尔值';
+  }
+  if (c.pics.autoDetectOnResize !== undefined && typeof c.pics.autoDetectOnResize !== 'boolean') {
+    return 'pics.autoDetectOnResize 必须是布尔值';
   }
   if (!['input', 'buttons'].includes(c.scoreMode)) return 'scoreMode 不合法';
   if (!c.scoreInput || !isStrArr(c.scoreInput.selectors)) return 'scoreInput 不合法';

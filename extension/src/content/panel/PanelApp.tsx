@@ -4,7 +4,7 @@
  */
 import { h, Fragment } from 'preact';
 import { useSignal, useSignalEffect } from '@preact/signals';
-import { state, notice, user, outdated } from './store';
+import { state, notice, user, outdated, layoutProposal } from './store';
 import { openConsole, outdatedText } from './controller';
 import type { PanelState } from './store';
 import { LoginView } from './views/LoginView';
@@ -16,12 +16,14 @@ import { CropPreviewView } from './views/CropPreviewView';
 import { ResultView } from './views/ResultView';
 import { JudgingView, WaitingView } from './views/InProgressViews';
 import { ModeBar } from './views/ModeBar';
+import { LayoutConfirmCard } from './views/LayoutConfirmCard';
 
 export function PanelApp() {
   // Subscribe to signals so Preact re-renders on any change
   const s = state.value;
   const n = notice.value;
   const u = user.value;
+  const pendingLayout = layoutProposal.value;
 
   const renderView = (s: PanelState) => {
     switch (s.view) {
@@ -51,6 +53,7 @@ export function PanelApp() {
           )}
         </div>
       )}
+      {pendingLayout && <LayoutConfirmCard pending={pendingLayout} />}
       {(s.view === 'ready' || s.view === 'judging' || s.view === 'result' || s.view === 'waiting') && <ModeBar />}
       {renderView(s)}
     </>

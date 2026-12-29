@@ -6,8 +6,8 @@ import type { AdapterConfig } from '../../../shared/adapter-config';
 import { captureAnswer } from '../../capture';
 import { readPaperInfo } from '../../adapter';
 import { COMMON_PLATFORM_TIPS, countMatchedPics, pickPics, pickScoreButtons, pickScoreInput, pickSubmit, pickText, testScoreAndJump } from '../../wizard';
-import { notice, preset, settings, state, isPicking } from '../store';
-import { lookupTask, saveDraft } from '../controller';
+import { notice, preset, settings, state, isPicking, layoutDetecting } from '../store';
+import { lookupTask, saveDraft, triggerAiLayoutDetect } from '../controller';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -147,6 +147,14 @@ export function AdaptView({ draft }: Props) {
         {step('1. 答卷图片',
           d.pics.selectors.length > 0,
           picStatus,
+          <button
+            type="button"
+            class="btn"
+            disabled={layoutDetecting.value}
+            onClick={() => void triggerAiLayoutDetect({ source: 'manual', target: 'adapt', draft: d, onApplied: rerender })}
+          >
+            {layoutDetecting.value ? '识别中…' : 'AI 自动识别'}
+          </button>,
           small('点选元素', run(() => pickPics(d, false))),
           small('区域截图（画框）', run(() => pickPics(d, true))),
         )}

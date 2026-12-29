@@ -13,8 +13,9 @@ import { cancelPick } from './picker';
 import { PANEL_CSS } from './panel.css';
 import { PanelApp } from './panel/PanelApp';
 import {
-  init, stopAuto, maybeAutoJudge, isAuto, refreshFlags,
+  init, stopAuto, maybeAutoJudge, maybeRedetectOnResize, dismissLayoutProposal, isAuto, refreshFlags,
 } from './panel/controller';
+import { shouldTriggerResizeRedetect } from './layout-geometry';
 import {
   sessionCount, preset, state, user, isPicking, mode, autoPaused, autoConfirmPending, compactMode, batchCount, targetCount,
 } from './panel/store';
@@ -27,6 +28,9 @@ export class Panel {
   private judgeWatcher: ReturnType<typeof setInterval> | null = null;
   private headerTimer: ReturnType<typeof setInterval> | null = null;
   private flagsTimer: ReturnType<typeof setInterval> | null = null;
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastViewport = { w: 0, h: 0 };
+  private onWindowResize: (() => void) | null = null;
   private titleEl: HTMLElement | null = null;
   private creditsEl: HTMLElement | null = null;
 
@@ -112,7 +116,10 @@ export class Panel {
 
     // 初始化状态
     await init();
-    if (this.host) this.startJudgeWatcher();
+    if (this.host) {
+      this.startJudgeWatcher();
+      this.startResizeWatcher();
+    }
   }
 
   private updateHeader() {
@@ -148,6 +155,8 @@ export class Panel {
     autoConfirmPending.value = false;
     compactMode.value = false;
     this.stopJudgeWatcher();
+    this.stopResizeWatcher();
+    dismissLayoutProposal();
     if (this.headerTimer) { clearInterval(this.headerTimer); this.headerTimer = null; }
     if (this.flagsTimer) { clearInterval(this.flagsTimer); this.flagsTimer = null; }
     cancelPick();
@@ -209,5 +218,29 @@ export class Panel {
   private stopJudgeWatcher() {
     if (this.judgeWatcher) clearInterval(this.judgeWatcher);
     this.judgeWatcher = null;
+  }
+
+  private startResizeWatcher() {
+    if (this.onWindowResize) return;
+    this.lastViewport = { w: window.innerWidth, h: window.innerHeight };
+    this.onWindowResize = () => {
+      if (this.resizeTimer) clearTimeout(this.resizeTimer);
+      this.resizeTimer = setTimeout(() => {
+        this.resizeTimer = null;
+        const cur = { w: window.innerWidth, h: window.innerHeight };
+        if (!shouldTriggerResizeRedetect(this.lastViewport, cur, 24)) return;
+        this.lastViewport = cur;
+        maybeRedetectOnResize();
+      }, 700);
+    };
+    window.addEventListener('resize', this.onWindowResize);
+  }
+
+  private stopResizeWatcher() {
+    if (this.resizeTimer) { clearTimeout(this.resizeTimer); this.resizeTimer = null; }
+    if (this.onWindowResize) {
+      window.removeEventListener('resize', this.onWindowResize);
+      this.onWindowResize = null;
+    }
   }
 }

@@ -323,6 +323,8 @@ export class DesktopBgHandler {
         return this.api('PUT', '/api/tasks', req.task);
       case 'assist.ocr':
         return this.api('POST', '/api/assist/ocr', { image: req.image }, 90_000);
+      case 'assist.detectLayout':
+        return this.api('POST', '/api/assist/detect-layout', { image: req.image, candidates: req.candidates }, 90_000);
       case 'assist.optimizeRubric':
         return this.api(
           'POST',

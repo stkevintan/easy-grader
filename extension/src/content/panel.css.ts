@@ -177,4 +177,11 @@ textarea.drag-over { border-color: #2563eb; background: #eff6ff; outline: 2px da
 .corr-box { margin: 6px 0 8px; padding: 6px 8px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; }
 .corr-head { font-size: 11px; color: #92400e; margin-bottom: 4px; }
 .corr-note { margin-top: 6px; padding: 4px 7px; font-size: 12px; }
+.layout-confirm { margin: 0 0 10px; padding: 8px 10px; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; }
+.layout-confirm-meta { font-size: 12px; font-weight: 600; color: #1e40af; margin-top: 4px; }
+.layout-confirm-reason { font-size: 11px; color: #475569; margin-top: 2px; line-height: 1.4; }
+.layout-confirm-preview { margin-top: 6px; display: flex; align-items: center; justify-content: center; min-height: 90px;
+  border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; overflow: hidden; }
+.layout-confirm-preview.loading { font-size: 12px; color: #64748b; }
+.layout-confirm-preview img { max-width: 100%; max-height: 220px; width: auto; height: auto; display: block; }
 `;

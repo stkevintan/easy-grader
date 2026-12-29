@@ -2,8 +2,8 @@
 import { h } from 'preact';
 import { useSignal } from '@preact/signals';
 import type { TaskInfo } from '../../../shared/protocol';
-import { isAuto, judgeOnce, openConsole, openCropPreview, openTaskForm, pauseAuto, refreshBoxCount, resumeAuto, setMode, setTargetCount, updateTaskImageOpts } from '../controller';
-import { batchCount, committing, compactMode, detectedBoxCount, mode, ocrKeywords, preset, sessionCount, targetCount, targetCountError, targetCountInput, taskImageOpts, user } from '../store';
+import { isAuto, judgeOnce, openConsole, openCropPreview, openTaskForm, pauseAuto, refreshBoxCount, resumeAuto, setMode, setTargetCount, triggerAiLayoutDetect, updateTaskImageOpts } from '../controller';
+import { batchCount, committing, compactMode, detectedBoxCount, layoutDetecting, mode, ocrKeywords, preset, sessionCount, targetCount, targetCountError, targetCountInput, taskImageOpts, user } from '../store';
 
 const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(1);
 
@@ -85,9 +85,19 @@ export function ReadyView({ task }: Props) {
         <div class="img-bar-tags">
           <span class="img-bar-title">答卷图像</span>
           {taskImageOpts.value.crop && <span class="chip on">已切题</span>}
-          {taskImageOpts.value.stitch === 'horizontal' && <span class="chip on">横向拼接</span>}
+          {(taskImageOpts.value.stitch ?? preset.value?.config?.pics?.stitch) === 'horizontal' && <span class="chip on">横向拼接</span>}
+          {preset.value?.config?.pics?.stitch === 'overlay' && <span class="chip on">重叠合成</span>}
+          {preset.value?.config?.pics?.autoDetectOnResize && <span class="chip on">AI 区域</span>}
         </div>
         <div class="img-bar-actions">
+          <button
+            type="button"
+            class="link"
+            disabled={running || layoutDetecting.value}
+            onClick={() => void triggerAiLayoutDetect({ source: 'manual', target: 'preset' })}
+          >
+            {layoutDetecting.value ? 'AI 识别中…' : 'AI 识别区域'}
+          </button>
           <button type="button" class="link" disabled={running} onClick={() => openCropPreview(task)}>
             预览 / 切题
           </button>
