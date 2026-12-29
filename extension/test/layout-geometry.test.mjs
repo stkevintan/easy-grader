@@ -4,6 +4,8 @@ import esbuild from 'esbuild';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { JSDOM } from 'jsdom';
+
 const dir = dirname(fileURLToPath(import.meta.url));
 async function loadModule(relPath) {
   const { outputFiles } = await esbuild.build({
@@ -18,6 +20,7 @@ async function loadModule(relPath) {
 
 const geo = await loadModule('../src/content/layout-geometry.ts');
 const detect = await loadModule('../src/content/layout-detect.ts');
+const domMod = await loadModule('../src/content/dom.ts');
 
 test('intersectPixelRect & unionViewportRects：矩形交集与并集计算准确', () => {
   const inter = geo.intersectPixelRect(
@@ -54,6 +57,13 @@ test('computeElementVisibleCrop：被容器裁剪时计算相对裁剪框，全�
     { left: 100, top: 200, right: 500, bottom: 400 },
   );
   assert.deepEqual(clipped, { x: 0, y: 0.25, w: 1, h: 0.5 });
+
+  // 超长 canvas 在较矮容器里露出小比例（如 2.5%）仍应保留真实裁切框，不能退回全图 null
+  const narrow = geo.computeElementVisibleCrop(
+    { left: 0, top: 0, right: 1000, bottom: 4000 },
+    { left: 0, top: 200, right: 1000, bottom: 300 },
+  );
+  assert.deepEqual(narrow, { x: 0, y: 0.05, w: 1, h: 0.025 });
 });
 
 test('shouldTriggerResizeRedetect：低于阈值不触发，达到阈值触发', () => {
@@ -107,7 +117,12 @@ test('buildProposalPicConfig：多 canvas 上下/左右/重叠与单图裁剪配
   assert.equal(multiVertical.picConfig.stitch, 'vertical');
   assert.equal(multiVertical.picConfig.useVisibleCrop, true);
   assert.equal(multiVertical.picConfig.autoDetectOnResize, true);
-  assert.deepEqual(multiVertical.picConfig.selectors, ['#sheet-top', '#sheet-bottom']);
+  assert.deepEqual(multiVertical.picConfig.selectors, ['#sheet-top, #sheet-bottom']);
+
+  // 验证 queryAll 真正命中全部选中的多 canvas 元素（不会被回退语义截断为只剩第一个）
+  const dom = new JSDOM('<div><canvas id="sheet-top"></canvas><canvas id="sheet-bottom"></canvas></div>');
+  const matched = domMod.queryAll(multiVertical.picConfig.selectors, dom.window.document);
+  assert.deepEqual(matched.map((e) => e.id), ['sheet-top', 'sheet-bottom']);
 
   // 用户在确认卡片切换为左右拼接
   const overrideHoriz = detect.buildProposalPicConfig(

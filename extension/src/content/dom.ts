@@ -2,8 +2,11 @@
 
 /** 面板自身的宿主元素 id，所有查找都要排除它 */
 export const PANEL_HOST_ID = 'easy-grader-host';
+/** AI 布局识别结果高亮覆盖层 id，查找与截屏时都需要排除/隐藏它 */
+export const LAYOUT_OVERLAY_ID = 'easy-grader-layout-overlay';
 
-const isOurs = (el: Element) => el.closest(`#${PANEL_HOST_ID}`) !== null;
+const isOurs = (el: Element) =>
+  el.closest(`#${PANEL_HOST_ID}`) !== null || el.closest(`#${LAYOUT_OVERLAY_ID}`) !== null;
 
 export function queryAll(selectors: string[], root: ParentNode = document): HTMLElement[] {
   for (const s of selectors) {

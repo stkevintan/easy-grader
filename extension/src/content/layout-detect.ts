@@ -7,7 +7,7 @@
 import type { PicConfig, PicStitch, ViewportRect } from '../shared/adapter-config';
 import { bg, type LayoutCandidatePayload, type PageLayoutPlan } from '../shared/protocol';
 import { captureAnswerPreview, captureTabWithoutPanel } from './capture';
-import { isVisible, PANEL_HOST_ID, uniqueSelector } from './dom';
+import { isVisible, LAYOUT_OVERLAY_ID, PANEL_HOST_ID, uniqueSelector } from './dom';
 import {
   computeElementVisibleRect,
   normalizePixelRect,
@@ -43,7 +43,7 @@ export interface AiLayoutProposal {
   previewCount: number;
 }
 
-const OVERLAY_ID = 'easy-grader-layout-overlay';
+const OVERLAY_ID = LAYOUT_OVERLAY_ID;
 const MIN_CANDIDATE_PX = 60;
 const MIN_VIEWPORT_AREA_RATIO = 0.012;
 const MAX_CANDIDATES = 20;
@@ -195,6 +195,8 @@ export function buildProposalPicConfig(
     const picked = plan.ids.map((id) => byId.get(id)).filter((c): c is ScannedCandidate => Boolean(c));
     if (picked.length > 0) {
       const selectors = Array.from(new Set(picked.map((c) => c.selector)));
+      // queryAll 把 selectors 数组视为回退优先级列表（命中第一个即返回），多元素须合并为单个 CSS 选择器列表
+      const mergedSelectors = selectors.length > 1 ? [selectors.join(', ')] : selectors;
       const allCanvas = picked.every((c) => c.tag === 'canvas');
       const allImg = picked.every((c) => c.tag === 'img');
       if (stitch === 'overlay' || (!allCanvas && !allImg)) {
@@ -202,7 +204,7 @@ export function buildProposalPicConfig(
         if (union) {
           return {
             picConfig: {
-              selectors: allCanvas || allImg ? selectors : ['body'],
+              selectors: allCanvas || allImg ? mergedSelectors : ['body'],
               type: allCanvas ? 'canvas' : allImg ? 'img' : 'region',
               multiple: picked.length > 1,
               stitch: 'overlay',
@@ -216,7 +218,7 @@ export function buildProposalPicConfig(
       }
       return {
         picConfig: {
-          selectors,
+          selectors: mergedSelectors,
           type: allCanvas ? 'canvas' : 'img',
           multiple: picked.length > 1,
           stitch: picked.length > 1 ? stitch : 'vertical',

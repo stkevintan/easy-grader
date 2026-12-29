@@ -149,7 +149,10 @@ export class LayoutCandidateDto {
 
 export class AssistDetectLayoutDto {
   /** 带编号框标注（Set-of-Mark）的整页可见截图 data URL */
-  @IsString() @Length(30, 8 * 1024 * 1024) image!: string;
+  @IsString()
+  @Length(30, 8 * 1024 * 1024)
+  @Matches(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/, { message: 'image 必须是 png/jpeg/webp 的 data URL' })
+  image!: string;
   @IsArray()
   @ArrayMaxSize(24)
   @IsObject({ each: true })

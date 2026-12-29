@@ -137,7 +137,8 @@ export async function updateTaskImageOpts(task: TaskInfo, patch: Partial<TaskIma
     if (clean) next.crop = clean;
     else delete next.crop;
   }
-  if (!next.stitch || next.stitch === 'vertical') delete next.stitch;
+  const defaultStitch = preset.value?.config?.pics?.stitch === 'horizontal' ? 'horizontal' : 'vertical';
+  if (!next.stitch || next.stitch === defaultStitch) delete next.stitch;
   if (typeof next.boxIndex !== 'number' || !Number.isInteger(next.boxIndex) || next.boxIndex < 0) delete next.boxIndex;
 
   taskImageOpts.value = next;
@@ -161,19 +162,29 @@ export function openCropPreview(task: TaskInfo) {
 
 // ---------- AI 整页答卷布局识别 + 用户确认 ----------
 
+let layoutDetectGen = 0;
+let pendingResizeRedetect = false;
+
 export async function triggerAiLayoutDetect(opts: {
   source: 'manual' | 'resize';
   target: 'adapt' | 'preset';
   draft?: AdapterConfig;
   onApplied?: () => void;
 }) {
-  if (layoutDetecting.value) return;
+  if (layoutDetecting.value) {
+    if (opts.source === 'resize') pendingResizeRedetect = true;
+    return;
+  }
+  const gen = ++layoutDetectGen;
+  pendingResizeRedetect = false;
   layoutDetecting.value = true;
   if (opts.source === 'manual') {
     setNotice('info', '正在扫描页面并请 AI 分析答卷区域与拼接方式…');
   }
   try {
     const proposal = await detectPageLayoutWithAI();
+    // 若识别期间再次发生了窗口缩放或有更新一轮请求，丢弃过期提案，交由 finally 触发最新一轮补扫
+    if (gen !== layoutDetectGen || pendingResizeRedetect) return;
     layoutProposal.value = {
       proposal,
       source: opts.source,
@@ -183,6 +194,7 @@ export async function triggerAiLayoutDetect(opts: {
     };
     if (opts.source === 'manual') clearNotice();
   } catch (e) {
+    if (gen !== layoutDetectGen || pendingResizeRedetect) return;
     if (opts.source === 'manual') {
       setNotice('error', `AI 识别答卷区域失败：${errText(e)}`);
     } else {
@@ -190,6 +202,10 @@ export async function triggerAiLayoutDetect(opts: {
     }
   } finally {
     layoutDetecting.value = false;
+    if (pendingResizeRedetect) {
+      pendingResizeRedetect = false;
+      maybeRedetectOnResize();
+    }
   }
 }
 
@@ -202,6 +218,7 @@ export async function confirmLayoutProposal(stitchOverride?: PicStitch) {
   layoutProposal.value = null;
   clearLayoutOverlay();
   lastFingerprint.value = '';
+  lastImage.value = '';
   autoAttempted.value = '';
 
   if (pending.target === 'adapt' && pending.draft) {
@@ -227,22 +244,35 @@ export async function confirmLayoutProposal(stitchOverride?: PicStitch) {
       preset.value = saved;
     } catch { /* non-blocking: session config already updated */ }
   }
+
+  // 清除当前任务与旧布局绑定的切题框与拼接覆盖（保留独立的 boxIndex），并使旧评分结果失效
+  const s = state.value;
+  const activeTask = s.view === 'ready' || s.view === 'result' || s.view === 'crop-preview' ? s.task : null;
+  if (activeTask && (taskImageOpts.value.crop || taskImageOpts.value.stitch)) {
+    await updateTaskImageOpts(activeTask, { crop: undefined, stitch: undefined });
+  }
+  if (s.view === 'result') {
+    state.value = { view: 'ready', task: s.task };
+  }
+
   pending.onApplied?.();
-  setNotice('ok', '已确认更新答卷区域，下次判题将按此区域抓取');
+  setNotice('ok', '已确认更新答卷区域，请按新区域重新判题');
 }
 
 export function dismissLayoutProposal() {
+  layoutDetectGen++;
+  pendingResizeRedetect = false;
   layoutProposal.value = null;
   clearLayoutOverlay();
 }
 
 /** 窗口大小变化（resize 防抖）后按需触发整页 AI 重扫并弹出确认卡片 */
 export function maybeRedetectOnResize() {
-  if (!user.value || layoutDetecting.value || isAuto.value || committing.value) return;
+  if (!user.value || isAuto.value || committing.value) return;
   const s = state.value;
   if (s.view !== 'ready' && s.view !== 'adapt' && s.view !== 'crop-preview' && s.view !== 'result') return;
 
-  const pics = s.view === 'adapt' ? s.draft.pics : preset.value?.config.pics;
+  const pics = s.view === 'adapt' ? s.draft.pics : preset.value?.config?.pics;
   if (!pics || !pics.selectors.length) return;
 
   const shouldScan =
@@ -250,6 +280,11 @@ export function maybeRedetectOnResize() {
     pics.type === 'region' ||
     (pics.type === 'canvas' && scanLayoutCandidates().filter((c) => c.tag === 'canvas').length > 1);
   if (!shouldScan) return;
+
+  if (layoutDetecting.value) {
+    pendingResizeRedetect = true;
+    return;
+  }
 
   void triggerAiLayoutDetect({
     source: 'resize',

@@ -16,7 +16,8 @@ interface Props {
 
 export function CropPreviewView({ task }: Props) {
   const initial = taskImageOpts.value;
-  const [stitch, setStitch] = useState<StitchDirection>(initial.stitch ?? 'vertical');
+  const defaultStitch: StitchDirection = preset.value?.config?.pics?.stitch === 'horizontal' ? 'horizontal' : 'vertical';
+  const [stitch, setStitch] = useState<StitchDirection>(initial.stitch ?? defaultStitch);
   const [crop, setCrop] = useState<CropRect | null>(normalizeCropRect(initial.crop));
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [imgCount, setImgCount] = useState<number>(1);

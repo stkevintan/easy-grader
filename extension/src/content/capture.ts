@@ -5,7 +5,7 @@
 import type { PicConfig, ViewportRect } from '../shared/adapter-config';
 import { bg, type TaskImageOptions } from '../shared/protocol';
 import { cropRectToPixels, normalizeCropRect } from './image-ops';
-import { isVisible, PANEL_HOST_ID, queryAll } from './dom';
+import { isVisible, LAYOUT_OVERLAY_ID, PANEL_HOST_ID, queryAll } from './dom';
 import {
   computeElementVisibleCrop,
   computeElementVisibleRect,
@@ -62,22 +62,32 @@ export function backgroundUrl(el: Element): string | null {
 
 let panelHideCount = 0;
 let savedPanelVisibility = '';
+let savedOverlayVisibility = '';
 
-/** 截屏前临时隐藏扩展面板宿主并在完成后恢复，避免浮窗遮挡答卷笔迹；支持并发截屏引用计数 */
+/** 截屏前临时隐藏扩展面板宿主与 AI 高亮覆盖层并在完成后恢复，避免浮窗/虚线框污染截图；支持并发引用计数 */
 export async function captureTabWithoutPanel(): Promise<HTMLImageElement> {
   const host = document.getElementById(PANEL_HOST_ID);
-  if (host) {
-    if (panelHideCount === 0) savedPanelVisibility = host.style.visibility;
+  const overlay = document.getElementById(LAYOUT_OVERLAY_ID);
+  const hasAny = Boolean(host || overlay);
+  if (hasAny) {
+    if (panelHideCount === 0) {
+      savedPanelVisibility = host ? host.style.visibility : '';
+      savedOverlayVisibility = overlay ? overlay.style.visibility : '';
+    }
     panelHideCount++;
-    host.style.visibility = 'hidden';
+    if (host) host.style.visibility = 'hidden';
+    if (overlay) overlay.style.visibility = 'hidden';
     await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
   }
   try {
     return await loadImage(await bg<string>({ cmd: 'tab.capture' }));
   } finally {
-    if (host) {
+    if (hasAny) {
       panelHideCount = Math.max(0, panelHideCount - 1);
-      if (panelHideCount === 0) host.style.visibility = savedPanelVisibility;
+      if (panelHideCount === 0) {
+        if (host) host.style.visibility = savedPanelVisibility;
+        if (overlay) overlay.style.visibility = savedOverlayVisibility;
+      }
     }
   }
 }
@@ -156,10 +166,11 @@ async function readOne(el: HTMLElement, type: PicConfig['type'], useVisibleCrop 
 
   if (useVisibleCrop) {
     const { pixelRect, visiblePixelRect } = computeElementVisibleRect(targetEl);
-    if (visiblePixelRect) {
-      const crop = computeElementVisibleCrop(pixelRect, visiblePixelRect);
-      if (crop) return cropDataUrlByRect(rawDataUrl, crop);
+    if (!visiblePixelRect) {
+      throw new CaptureError('答卷元素当前不在可见区域内，请滚动至可见位置或重新识别答卷区域');
     }
+    const crop = computeElementVisibleCrop(pixelRect, visiblePixelRect);
+    if (crop) return cropDataUrlByRect(rawDataUrl, crop);
   }
   return rawDataUrl;
 }

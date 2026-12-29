@@ -83,7 +83,7 @@ export function computeElementVisibleCrop(elRect: PixelRect, visibleRect: PixelR
   const y = Math.min(1, Math.max(0, (visibleRect.top - elRect.top) / eh));
   const w = Math.min(1 - x, Math.max(0, vw / ew));
   const h = Math.min(1 - y, Math.max(0, vh / eh));
-  if (w < 0.05 || h < 0.05) return null;
+  if (w <= 0 || h <= 0) return null;
   return { x, y, w, h };
 }
 
