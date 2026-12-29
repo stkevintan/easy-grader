@@ -155,13 +155,37 @@ function RecordImageThumb({
   record: RecordItem;
   onOpen: (record: RecordItem) => void;
 }) {
-  const { img, failed } = useRecordImage(record.id, record.hasImage);
+  const holderRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
+
+  useEffect(() => {
+    if (!record.hasImage || visible) return;
+    const el = holderRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '120px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [record.hasImage, visible]);
+
+  const { img, failed } = useRecordImage(record.id, record.hasImage && visible);
 
   if (!record.hasImage) return <span className="text-slate-400">—</span>;
   if (failed) return <span className="text-xs text-slate-400">加载失败</span>;
   if (!img) {
     return (
       <div
+        ref={holderRef}
         className="h-11 w-16 animate-pulse rounded border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800"
         aria-label="原图加载中"
       />
@@ -202,6 +226,7 @@ function RecordImageDialog({
   return (
     <dialog
       ref={ref}
+      aria-label={`原始图片 · #${record.id}`}
       onClose={onClose}
       onClick={(e) => { if (e.target === ref.current) onClose(); }}
       className="m-auto w-full max-w-4xl rounded-xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-950/60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
@@ -481,6 +506,8 @@ function RecordsList() {
                   onChange={(e) => {
                     setPage(1);
                     setUserId(e.target.value);
+                    setExamTitle('');
+                    setQuestionNo('');
                   }}
                 >
                   <option value="">全部用户</option>
@@ -496,6 +523,7 @@ function RecordsList() {
                   onChange={(v) => {
                     setPage(1);
                     setOrgId(v);
+                    setUserId('');
                     setExamTitle('');
                     setQuestionNo('');
                   }}

@@ -108,7 +108,7 @@ export class ListQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) orgId?: number;
   @IsOptional() @IsString() @Length(0, 100) q?: string;
   @IsOptional() @IsString() @MaxLength(200) examTitle?: string;
-  @IsOptional() @IsString() @MaxLength(50) questionNo?: string;
+  @IsOptional() @IsString() @MaxLength(100) questionNo?: string;
   @IsOptional() @IsIn(['done', 'failed']) status?: 'done' | 'failed';
   @IsOptional() @IsIn(['true', 'false']) autoSubmitted?: 'true' | 'false';
   /** 多重排序，例如 `examTitle:asc,questionNo:asc,createdAt:desc` */

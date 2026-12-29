@@ -10,13 +10,12 @@ export interface AdminTab {
 export function AdminTabLayout({ tabs, children }: { tabs: AdminTab[]; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800" role="tablist">
+      <nav className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800" aria-label="管理子页面导航">
         {tabs.map((tab) => (
           <NavLink
             key={tab.to}
             to={tab.to}
             end
-            role="tab"
             className={({ isActive }) =>
               cn(
                 '-mb-px border-b-2 px-3 py-2 text-sm transition-colors',
@@ -29,7 +28,7 @@ export function AdminTabLayout({ tabs, children }: { tabs: AdminTab[]; children:
             {tab.label}
           </NavLink>
         ))}
-      </div>
+      </nav>
       {children}
     </div>
   );

@@ -504,6 +504,9 @@ export class JudgeService {
         'r.createdAt AS createdAt',
         'r.confirmedAt AS confirmedAt',
         'r.imageSha256 AS imageSha256',
+        'r.reasons AS reasons',
+        'r.comment AS comment',
+        'r.ocrText AS ocrText',
       ])
       .offset(skip)
       .limit(pageSize);
@@ -553,22 +556,53 @@ export class JudgeService {
       }
     }
 
+    const toIsoUtc = (v: unknown): string | null => {
+      if (v == null || v === '') return null;
+      if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString();
+      const s = String(v).trim();
+      const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s) ? s.replace(' ', 'T') + 'Z' : s;
+      const d = new Date(normalized);
+      return Number.isNaN(d.getTime()) ? s : d.toISOString();
+    };
+    const parseReasons = (v: unknown): string[] => {
+      if (Array.isArray(v)) return v.map(String);
+      if (typeof v === 'string' && v.trim()) {
+        try {
+          const parsed = JSON.parse(v);
+          return Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch {
+          return [];
+        }
+      }
+      return [];
+    };
+
     const rawItems = await qb.getRawMany();
     const total = await qb.getCount();
     const items = await Promise.all(
       rawItems.map(async (row) => {
-        const { imageSha256, questionNoNum: _qNum, questionNoSubNum: _qSubNum, scoreDiff: _sd, ...rest } = row;
+        const { imageSha256, ocrText, reasons: rawReasons, comment: rawComment, questionNoNum: _qNum, questionNoSubNum: _qSubNum, scoreDiff: _sd, ...rest } = row;
         const img = typeof imageSha256 === 'string' ? await this.trace.findImage(Number(row.id), imageSha256) : null;
         const autoSubmitted = Boolean(row.autoSubmitted);
+        const reasons = parseReasons(rawReasons);
+        const comment = typeof rawComment === 'string' ? rawComment : '';
         return {
           ...rest,
           gradingId: row.gradingId ?? '',
           charged: Boolean(row.charged),
           autoSubmitted,
-          // 向后兼容旧前端/扩展字段名
+          createdAt: toIsoUtc(row.createdAt) ?? row.createdAt,
+          confirmedAt: toIsoUtc(row.confirmedAt),
+          // 保留原有 /api/records 响应契约字段（向后兼容旧前端与扩展消费方）
           score: row.aiScore ?? 0,
           modifiedScore: row.finalScore ?? null,
           isAuto: autoSubmitted,
+          reason: reasons.join('\n') || comment,
+          reasons,
+          comment,
+          ocr: typeof ocrText === 'string' ? ocrText : '',
+          cached: false,
+          balance: this.billing.balance(Number(row.userId)),
           hasImage: img !== null,
         };
       }),

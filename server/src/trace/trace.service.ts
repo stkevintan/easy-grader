@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { access, mkdir, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { access, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { APP_CONFIG, AppConfig } from '../config';
 import type { GradingTask } from '../entities';
@@ -123,7 +124,14 @@ export class TraceService {
         // 文件不存在，继续落盘
       }
       await mkdir(this.cfg.imagesDir, { recursive: true });
-      await writeFile(target, Buffer.from(imageDataUrl.slice(comma + 1), 'base64'));
+      const tmp = join(this.cfg.imagesDir, `.${sha256.toLowerCase()}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+      try {
+        await writeFile(tmp, Buffer.from(imageDataUrl.slice(comma + 1), 'base64'));
+        await rename(tmp, target);
+      } catch (err) {
+        await unlink(tmp).catch(() => {});
+        throw err;
+      }
     } catch (e) {
       this.log.warn(`保存答卷原图失败：${(e as Error).message}`);
     }
