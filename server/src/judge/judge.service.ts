@@ -486,6 +486,7 @@ export class JudgeService {
         'r.gradingId AS gradingId',
         'r.userId AS userId',
         'u.username AS username',
+        'u.credits AS userCredits',
         'r.taskId AS taskId',
         't.examTitle AS examTitle',
         't.questionNo AS questionNo',
@@ -581,7 +582,7 @@ export class JudgeService {
     const total = await qb.getCount();
     const items = await Promise.all(
       rawItems.map(async (row) => {
-        const { imageSha256, ocrText, reasons: rawReasons, comment: rawComment, questionNoNum: _qNum, questionNoSubNum: _qSubNum, scoreDiff: _sd, ...rest } = row;
+        const { imageSha256, ocrText, reasons: rawReasons, comment: rawComment, userCredits, questionNoNum: _qNum, questionNoSubNum: _qSubNum, scoreDiff: _sd, ...rest } = row;
         const img = typeof imageSha256 === 'string' ? await this.trace.findImage(Number(row.id), imageSha256) : null;
         const autoSubmitted = Boolean(row.autoSubmitted);
         const reasons = parseReasons(rawReasons);
@@ -602,7 +603,7 @@ export class JudgeService {
           comment,
           ocr: typeof ocrText === 'string' ? ocrText : '',
           cached: false,
-          balance: this.billing.balance(Number(row.userId)),
+          balance: userCredits != null ? Number(userCredits) : 0,
           hasImage: img !== null,
         };
       }),
