@@ -34,73 +34,116 @@ const serializeSorts = (sorts: SortSpec[]) =>
   sorts.map((s) => `${s.field}:${s.dir}`).join(',');
 
 // 内存级 Blob URL 缓存（按登录 token 隔离，防止切账号串图；LRU 上限 120）
-const IMAGE_CACHE_LIMIT = 120;
-let imageCacheToken = '';
-const imageCache = new Map<number, string>();
-
-function getCachedImageUrl(recordId: number): string | undefined {
-  const token = session.token();
-  if (token !== imageCacheToken) {
-    for (const url of imageCache.values()) URL.revokeObjectURL(url);
-    imageCache.clear();
-    imageCacheToken = token;
-    return undefined;
-  }
-  const url = imageCache.get(recordId);
-  if (url) {
-    imageCache.delete(recordId);
-    imageCache.set(recordId, url);
-  }
-  return url;
+interface CachedImage {
+  url: string;
+  ext: string;
 }
 
-function putCachedImageUrl(recordId: number, url: string) {
+const IMAGE_CACHE_LIMIT = 120;
+let imageCacheToken = '';
+const imageCache = new Map<number, CachedImage>();
+const imageInFlight = new Map<number, Promise<CachedImage>>();
+
+function extFromMime(mime: string): string {
+  const m = mime.toLowerCase();
+  if (m.includes('png')) return 'png';
+  if (m.includes('webp')) return 'webp';
+  return 'jpg';
+}
+
+function ensureImageCacheToken(): string {
   const token = session.token();
   if (token !== imageCacheToken) {
-    for (const u of imageCache.values()) URL.revokeObjectURL(u);
+    for (const item of imageCache.values()) URL.revokeObjectURL(item.url);
     imageCache.clear();
+    imageInFlight.clear();
     imageCacheToken = token;
   }
+  return token;
+}
+
+function getCachedImage(recordId: number): CachedImage | undefined {
+  ensureImageCacheToken();
+  const item = imageCache.get(recordId);
+  if (item) {
+    imageCache.delete(recordId);
+    imageCache.set(recordId, item);
+  }
+  return item;
+}
+
+function putCachedImage(recordId: number, item: CachedImage): CachedImage {
+  ensureImageCacheToken();
   const prev = imageCache.get(recordId);
-  if (prev && prev !== url) URL.revokeObjectURL(prev);
-  imageCache.set(recordId, url);
+  if (prev) {
+    if (prev.url !== item.url) URL.revokeObjectURL(item.url);
+    imageCache.delete(recordId);
+    imageCache.set(recordId, prev);
+    return prev;
+  }
+  imageCache.set(recordId, item);
   while (imageCache.size > IMAGE_CACHE_LIMIT) {
     const oldest = imageCache.keys().next().value;
     if (oldest === undefined) break;
-    const oldUrl = imageCache.get(oldest);
-    if (oldUrl) URL.revokeObjectURL(oldUrl);
+    const oldItem = imageCache.get(oldest);
+    if (oldItem) URL.revokeObjectURL(oldItem.url);
     imageCache.delete(oldest);
   }
+  return item;
+}
+
+function loadRecordImage(recordId: number): Promise<CachedImage> {
+  const tokenAtStart = ensureImageCacheToken();
+  const cached = getCachedImage(recordId);
+  if (cached) return Promise.resolve(cached);
+
+  const existing = imageInFlight.get(recordId);
+  if (existing) return existing;
+
+  const p = apiBlob(`/api/admin/records/${recordId}/image`)
+    .then((blob) => {
+      const url = URL.createObjectURL(blob);
+      const item: CachedImage = { url, ext: extFromMime(blob.type) };
+      if (session.token() !== tokenAtStart) {
+        URL.revokeObjectURL(url);
+        throw new Error('登录态已变化');
+      }
+      return putCachedImage(recordId, item);
+    })
+    .finally(() => {
+      if (imageInFlight.get(recordId) === p) imageInFlight.delete(recordId);
+    });
+  imageInFlight.set(recordId, p);
+  return p;
 }
 
 function useRecordImageUrl(recordId: number, enabled: boolean) {
-  const [url, setUrl] = useState<string | null>(() => (enabled ? (getCachedImageUrl(recordId) ?? null) : null));
+  const [image, setImage] = useState<CachedImage | null>(() => (enabled ? (getCachedImage(recordId) ?? null) : null));
   const [error, setError] = useState(false);
 
   useEffect(() => {
     if (!enabled) return;
-    const cached = getCachedImageUrl(recordId);
+    const cached = getCachedImage(recordId);
     if (cached) {
-      setUrl(cached);
+      setImage(cached);
       setError(false);
       return;
     }
-    const ac = new AbortController();
+    let cancelled = false;
     setError(false);
-    apiBlob(`/api/admin/records/${recordId}/image`, ac.signal)
-      .then((blob) => {
-        if (ac.signal.aborted) return;
-        const objectUrl = URL.createObjectURL(blob);
-        putCachedImageUrl(recordId, objectUrl);
-        setUrl(objectUrl);
+    loadRecordImage(recordId)
+      .then((item) => {
+        if (!cancelled) setImage(item);
       })
       .catch(() => {
-        if (!ac.signal.aborted) setError(true);
+        if (!cancelled) setError(true);
       });
-    return () => ac.abort();
+    return () => {
+      cancelled = true;
+    };
   }, [recordId, enabled]);
 
-  return { url, error };
+  return { url: image?.url ?? null, ext: image?.ext ?? 'jpg', error };
 }
 
 function RecordImageThumb({ record, onOpen }: { record: AdminRecord; onOpen: (r: AdminRecord) => void }) {
@@ -155,7 +198,7 @@ function RecordImageThumb({ record, onOpen }: { record: AdminRecord; onOpen: (r:
 
 function RecordImageDialog({ record, onClose }: { record: AdminRecord; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const { url, error } = useRecordImageUrl(record.id, record.hasImage);
+  const { url, ext, error } = useRecordImageUrl(record.id, record.hasImage);
 
   useEffect(() => {
     const d = ref.current;
@@ -205,7 +248,7 @@ function RecordImageDialog({ record, onClose }: { record: AdminRecord; onClose: 
                 </a>
                 <a
                   href={url}
-                  download={`record-${record.id}.jpg`}
+                  download={`record-${record.id}.${ext}`}
                   className="rounded-md border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800"
                 >
                   下载原图

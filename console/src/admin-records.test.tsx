@@ -50,7 +50,7 @@ describe('AdminRecordsPage 原图预览、筛选与多重排序', () => {
         return json(200, { examTitles: ['期中语文', '期末数学'], questionNos: ['1', '2', '10'] });
       }
       if (url.endsWith('/image')) {
-        return new Response(new Blob(['fake-image'], { type: 'image/png' }), {
+        return new Response('fake-image', {
           status: 200,
           headers: { 'content-type': 'image/png' },
         });
@@ -84,7 +84,7 @@ describe('AdminRecordsPage 原图预览、筛选与多重排序', () => {
 
     await userEvent.click(img.closest('button')!);
     expect(await screen.findByAltText('记录 #101 原始答卷')).toBeInTheDocument();
-    expect(screen.getByText('下载原图')).toBeInTheDocument();
+    expect(screen.getByText('下载原图')).toHaveAttribute('download', 'record-101.png');
   });
 
   it('支持按考试名、第几题、状态、自动提交筛选', async () => {

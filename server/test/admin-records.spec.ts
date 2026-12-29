@@ -268,6 +268,12 @@ describe('Admin records: original image, filters, and multi-column sort', () => 
 
     await request(app.getHttpServer())
       .get('/api/admin/records')
+      .query({ sort: 'toString:asc' })
+      .set('authorization', `Bearer ${adminToken}`)
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .get('/api/admin/records')
       .query({ sort: 'id:asc,createdAt:desc,username:asc,examTitle:asc,questionNo:asc,status:asc' })
       .set('authorization', `Bearer ${adminToken}`)
       .expect(400);

@@ -79,7 +79,7 @@ function parseRecordSorts(raw?: string): { field: RecordSortField; dir: SortDir 
   const out: { field: RecordSortField; dir: SortDir }[] = [];
   for (const part of parts) {
     const [rawField, rawDir] = part.split(':').map((s) => s.trim());
-    if (!rawField || !(rawField in RECORD_SORT_COLUMNS)) {
+    if (!rawField || !Object.hasOwn(RECORD_SORT_COLUMNS, rawField)) {
       throw new BadRequestException(`不支持的排序字段：${rawField || part}`);
     }
     const dirUpper = (rawDir || 'desc').toUpperCase();
