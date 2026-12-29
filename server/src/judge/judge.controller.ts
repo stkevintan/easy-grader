@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   NotFoundException,
   Param,
@@ -12,7 +13,10 @@ import {
   Put,
   Query,
   Req,
+  StreamableFile,
 } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
+import { createReadStream } from 'node:fs';
 import type { Request } from 'express';
 import { CLIENT_VERSION_HEADER, FlagService } from '../flags/flag.service';
 import { ThrottleBucket } from '../common/throttler.guard';
@@ -26,6 +30,7 @@ import {
   FindTaskQuery,
   JudgeDto,
   ListQuery,
+  RecordFiltersQuery,
   SaveRubricDto,
   SUBJECTS,
   UpsertTaskDto,
@@ -133,16 +138,33 @@ export class JudgeController {
     });
   }
 
-  @Get('records')
-  records(@CurrentUser() u: AuthUser, @Query() q: ListQuery) {
-    return this.judge.listRecords(u.id, q.taskId, q.page, q.pageSize);
+  @Get('records/filters')
+  recordFilters(@CurrentUser() u: AuthUser, @Query() q: RecordFiltersQuery) {
+    return this.judge.recordFilters(u, q);
   }
 
-  /** 控制台用：单条评分记录详情（含 OCR 文本），只能看自己的 */
+  @Get('records')
+  records(@CurrentUser() u: AuthUser, @Query() q: ListQuery) {
+    return this.judge.listRecords(u, q);
+  }
+
+  @SkipThrottle()
+  @Get('records/:id/image')
+  @Header('Cache-Control', 'no-store')
+  async recordImage(@CurrentUser() u: AuthUser, @Param('id') id: string) {
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) throw new BadRequestException('评分记录不存在');
+    const img = await this.judge.findRecordImage(u, id);
+    return new StreamableFile(createReadStream(img.path), {
+      type: img.mime,
+      disposition: `inline; filename="record-${img.id}.${img.mime.split('/')[1] || 'jpg'}"`,
+    });
+  }
+
+  /** 控制台用：单条评分记录详情（含 OCR 文本与原图标记），本人或管理员可看 */
   @Get('records/:gradingId')
   async recordDetail(@CurrentUser() u: AuthUser, @Param('gradingId') gradingId: string) {
     if (!/^[A-Za-z0-9_-]{6,40}$/.test(gradingId)) throw new BadRequestException('评分记录不存在');
-    const detail = await this.judge.recordDetail(u.id, gradingId);
+    const detail = await this.judge.recordDetail(u, gradingId);
     if (!detail) throw new NotFoundException('评分记录不存在');
     return detail;
   }

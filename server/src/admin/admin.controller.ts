@@ -7,6 +7,7 @@ import { createReadStream } from 'node:fs';
 import { DataSource, In, Repository } from 'typeorm';
 import type { AdapterConfig } from '../adapters/adapter-config';
 import { APP_CONFIG, type AppConfig } from '../config';
+import { JudgeService } from '../judge/judge.service';
 import { ModelProfilesService } from '../judge/model-profiles.service';
 import { AdaptersService } from '../adapters/adapters.service';
 import { toPublicUser } from '../auth/auth.service';
@@ -15,7 +16,6 @@ import { InviteService } from '../invite.service';
 import { AdminOnly, AuthUser, CurrentUser } from '../common/auth.guard';
 import { hashPassword } from '../common/password';
 import { CreditLedger, GradingTask, JudgeRecord, Org, RedeemCode, User } from '../entities';
-import { TraceService } from '../trace/trace.service';
 
 class PageQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
@@ -39,74 +39,6 @@ class RecordFiltersQuery {
   @IsOptional() @Type(() => Number) @IsInt() userId?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) orgId?: number;
   @IsOptional() @IsString() @MaxLength(200) examTitle?: string;
-}
-
-type SortDir = 'ASC' | 'DESC';
-type RecordSortField =
-  | 'id'
-  | 'createdAt'
-  | 'username'
-  | 'examTitle'
-  | 'questionNo'
-  | 'status'
-  | 'aiScore'
-  | 'finalScore'
-  | 'scoreDiff'
-  | 'confidence'
-  | 'autoSubmitted'
-  | 'latencyMs';
-
-const RECORD_SORT_COLUMNS: Record<RecordSortField, string> = {
-  id: 'r.id',
-  createdAt: 'r.createdAt',
-  username: 'u.username',
-  examTitle: 't.examTitle',
-  questionNo: 't.questionNo',
-  status: 'r.status',
-  aiScore: 'r.aiScore',
-  finalScore: 'r.finalScore',
-  scoreDiff: 'scoreDiff',
-  confidence: 'r.confidence',
-  autoSubmitted: 'r.autoSubmitted',
-  latencyMs: 'r.latencyMs',
-};
-
-function parseRecordSorts(raw?: string): { field: RecordSortField; dir: SortDir }[] {
-  if (!raw?.trim()) return [];
-  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
-  if (parts.length > 5) throw new BadRequestException('最多支持 5 级排序');
-  const seen = new Set<RecordSortField>();
-  const out: { field: RecordSortField; dir: SortDir }[] = [];
-  for (const part of parts) {
-    const [rawField, rawDir] = part.split(':').map((s) => s.trim());
-    if (!rawField || !Object.hasOwn(RECORD_SORT_COLUMNS, rawField)) {
-      throw new BadRequestException(`不支持的排序字段：${rawField || part}`);
-    }
-    const dirUpper = (rawDir || 'desc').toUpperCase();
-    if (dirUpper !== 'ASC' && dirUpper !== 'DESC') {
-      throw new BadRequestException(`不支持的排序方向：${rawDir}`);
-    }
-    const field = rawField as RecordSortField;
-    if (seen.has(field)) continue;
-    seen.add(field);
-    out.push({ field, dir: dirUpper });
-  }
-  return out;
-}
-
-/** 题号自然排序（数字前缀按数值，非数字按文本） */
-function compareQuestionNo(a: string, b: string): number {
-  const na = /^(\d+)/.exec(a);
-  const nb = /^(\d+)/.exec(b);
-  if (na && nb) {
-    const diff = Number(na[1]) - Number(nb[1]);
-    if (diff !== 0) return diff;
-  } else if (na) {
-    return -1;
-  } else if (nb) {
-    return 1;
-  }
-  return a.localeCompare(b, 'zh-CN', { numeric: true });
 }
 
 class StatsQuery {
@@ -213,7 +145,7 @@ export class AdminController {
     private readonly invites: InviteService,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     private readonly modelProfiles: ModelProfilesService,
-    private readonly trace: TraceService,
+    private readonly judge: JudgeService,
   ) {}
 
   /** orgId 给出时只统计该组织成员 */
@@ -471,134 +403,26 @@ export class AdminController {
     return { ok: true };
   }
 
-  // ---------- 评分记录 ----------
+  // ---------- 评分记录（向后兼容旧 /api/admin/records* 路径，复用 JudgeService SSOT） ----------
 
   @Get('records/filters')
-  async recordFilters(@Query() q: RecordFiltersQuery) {
-    const base = () => {
-      const qb = this.records
-        .createQueryBuilder('r')
-        .leftJoin(User, 'u', 'u.id = r.userId')
-        .leftJoin(GradingTask, 't', 't.id = r.taskId');
-      if (q.userId) qb.andWhere('r.userId = :uid', { uid: q.userId });
-      if (q.orgId) qb.andWhere('u.orgId = :orgId', { orgId: q.orgId });
-      return qb;
-    };
-
-    const examRows = await base()
-      .select('DISTINCT t.examTitle', 'examTitle')
-      .andWhere("t.examTitle IS NOT NULL AND t.examTitle != ''")
-      .orderBy('t.examTitle', 'ASC')
-      .getRawMany<{ examTitle: string }>();
-
-    const qQb = base()
-      .select('DISTINCT t.questionNo', 'questionNo')
-      .andWhere("t.questionNo IS NOT NULL AND t.questionNo != ''");
-    if (q.examTitle) qQb.andWhere('t.examTitle = :examTitle', { examTitle: q.examTitle });
-    const qRows = await qQb.getRawMany<{ questionNo: string }>();
-
-    return {
-      examTitles: examRows.map((r) => r.examTitle),
-      questionNos: qRows.map((r) => r.questionNo).sort(compareQuestionNo),
-    };
+  recordFilters(@CurrentUser() me: AuthUser, @Query() q: RecordFiltersQuery) {
+    return this.judge.recordFilters(me, q);
   }
 
   @Get('records')
-  async listRecords(@Query() q: RecordsQuery) {
-    const { page, pageSize, skip, take } = paging(q);
-    const sorts = parseRecordSorts(q.sort);
-    const qb = this.records
-      .createQueryBuilder('r')
-      .leftJoin(User, 'u', 'u.id = r.userId')
-      .leftJoin(GradingTask, 't', 't.id = r.taskId')
-      .select([
-        'r.id AS id',
-        'r.userId AS userId',
-        'u.username AS username',
-        'r.taskId AS taskId',
-        't.examTitle AS examTitle',
-        't.questionNo AS questionNo',
-        't.platformHost AS platformHost',
-        't.maxScore AS maxScore',
-        'r.status AS status',
-        'r.aiScore AS aiScore',
-        'r.finalScore AS finalScore',
-        'r.confidence AS confidence',
-        'r.autoSubmitted AS autoSubmitted',
-        'r.model AS model',
-        'r.modelProfile AS modelProfile',
-        'r.latencyMs AS latencyMs',
-        'r.error AS error',
-        'r.createdAt AS createdAt',
-        'r.imageSha256 AS imageSha256',
-      ])
-      .offset(skip)
-      .limit(take);
-
-    if (sorts.some((s) => s.field === 'questionNo')) {
-      qb.addSelect("CASE WHEN t.questionNo GLOB '[0-9]*' THEN CAST(t.questionNo AS INTEGER) ELSE 999999 END", 'questionNoNum');
-      qb.addSelect(
-        "CASE WHEN instr(t.questionNo, '.') > 0 AND substr(t.questionNo, instr(t.questionNo, '.') + 1) GLOB '[0-9]*' THEN CAST(substr(t.questionNo, instr(t.questionNo, '.') + 1) AS INTEGER) ELSE -1 END",
-        'questionNoSubNum',
-      );
-    }
-    if (sorts.some((s) => s.field === 'scoreDiff')) {
-      qb.addSelect('CASE WHEN r.finalScore IS NULL OR r.aiScore IS NULL THEN NULL ELSE ABS(r.finalScore - r.aiScore) END', 'scoreDiff');
-    }
-
-    if (q.userId) qb.andWhere('r.userId = :uid', { uid: q.userId });
-    if (q.orgId) qb.andWhere('u.orgId = :orgId', { orgId: q.orgId });
-    if (q.examTitle) qb.andWhere('t.examTitle = :examTitle', { examTitle: q.examTitle });
-    if (q.questionNo) qb.andWhere('t.questionNo = :questionNo', { questionNo: q.questionNo });
-    if (q.status) qb.andWhere('r.status = :status', { status: q.status });
-    if (q.autoSubmitted === 'true') qb.andWhere('r.autoSubmitted = 1');
-    if (q.autoSubmitted === 'false') qb.andWhere('r.autoSubmitted = 0');
-    if (q.q) qb.andWhere('(u.username LIKE :q OR t.examTitle LIKE :q OR t.questionNo LIKE :q OR t.platformHost LIKE :q)', { q: `%${q.q}%` });
-
-    if (sorts.length === 0) {
-      qb.orderBy('r.id', 'DESC');
-    } else {
-      for (const s of sorts) {
-        if (s.field === 'questionNo') {
-          qb.addOrderBy('questionNoNum', s.dir);
-          qb.addOrderBy('questionNoSubNum', s.dir);
-          qb.addOrderBy('t.questionNo', s.dir);
-        } else {
-          qb.addOrderBy(RECORD_SORT_COLUMNS[s.field], s.dir);
-        }
-      }
-      if (!sorts.some((s) => s.field === 'id')) {
-        qb.addOrderBy('r.id', 'DESC');
-      }
-    }
-
-    const rawItems = await qb.getRawMany();
-    const total = await qb.getCount();
-    const items = await Promise.all(
-      rawItems.map(async (row) => {
-        const { imageSha256, questionNoNum: _qNum, questionNoSubNum: _qSubNum, scoreDiff: _sd, ...rest } = row;
-        const img = typeof imageSha256 === 'string' ? await this.trace.findImage(Number(row.id), imageSha256) : null;
-        return {
-          ...rest,
-          autoSubmitted: Boolean(row.autoSubmitted),
-          hasImage: img !== null,
-        };
-      }),
-    );
-    return { items, total, page, pageSize };
+  listRecords(@CurrentUser() me: AuthUser, @Query() q: RecordsQuery) {
+    return this.judge.listRecords(me, q);
   }
 
   @SkipThrottle()
   @Get('records/:id/image')
   @Header('Cache-Control', 'no-store')
-  async recordImage(@Param('id', ParseIntPipe) id: number) {
-    const rec = await this.records.findOne({ where: { id }, select: ['id', 'imageSha256'] });
-    if (!rec) throw new NotFoundException('评分记录不存在');
-    const img = await this.trace.findImage(rec.id, rec.imageSha256);
-    if (!img) throw new NotFoundException('该记录未保存原始图片');
+  async recordImage(@CurrentUser() me: AuthUser, @Param('id', ParseIntPipe) id: number) {
+    const img = await this.judge.findRecordImage(me, String(id));
     return new StreamableFile(createReadStream(img.path), {
       type: img.mime,
-      disposition: `inline; filename="record-${rec.id}.${img.mime.split('/')[1] || 'jpg'}"`,
+      disposition: `inline; filename="record-${img.id}.${img.mime.split('/')[1] || 'jpg'}"`,
     });
   }
 

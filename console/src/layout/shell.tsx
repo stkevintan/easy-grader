@@ -1,20 +1,16 @@
-import { NavLink, Navigate, Outlet, useNavigate } from 'react-router';
+import { NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router';
 import {
   BarChart3,
   BookOpen,
-  Building2,
   Coins,
-  FileText,
+  Cpu,
   Gift,
   Home,
   KeyRound,
   ListChecks,
   LogOut,
-  Mail,
-  Cpu,
   ScrollText,
   SlidersHorizontal,
-  ToggleLeft,
   UserRound,
   Users,
 } from 'lucide-react';
@@ -27,6 +23,8 @@ interface NavItem {
   to: string;
   label: string;
   icon: ComponentType<{ size?: number }>;
+  /** 同属一个精简导航分组的子路由（访问时保持当前项高亮） */
+  aliases?: string[];
 }
 
 const MINE: NavItem[] = [
@@ -40,15 +38,11 @@ const MINE: NavItem[] = [
 
 const ADMIN: NavItem[] = [
   { to: '/admin', label: '概览', icon: BarChart3 },
-  { to: '/admin/users', label: '用户', icon: Users },
-  { to: '/admin/orgs', label: '组织', icon: Building2 },
-  { to: '/admin/codes', label: '兑换码', icon: Gift },
-  { to: '/admin/invites', label: '邀请令牌', icon: Mail },
-  { to: '/admin/records', label: '评分记录', icon: FileText },
-  { to: '/admin/presets', label: '适配预设', icon: SlidersHorizontal },
+  { to: '/admin/users', label: '用户与组织', icon: Users, aliases: ['/admin/orgs'] },
+  { to: '/admin/codes', label: '兑换与邀请', icon: Gift, aliases: ['/admin/invites'] },
+  { to: '/admin/presets', label: '全站预设', icon: SlidersHorizontal },
   { to: '/admin/ledger', label: '额度流水', icon: ScrollText },
-  { to: '/admin/flags', label: '功能开关', icon: ToggleLeft },
-  { to: '/admin/model', label: '模型', icon: Cpu },
+  { to: '/admin/model', label: '模型与开关', icon: Cpu, aliases: ['/admin/flags'] },
 ];
 
 export function RequireAuth() {
@@ -64,20 +58,22 @@ export function RequireAdmin() {
 }
 
 function NavGroup({ title, items }: { title?: string; items: NavItem[] }) {
+  const { pathname } = useLocation();
   return (
     <div className="mt-2">
       {title && <div className="px-3 pb-1 pt-2 text-xs font-medium text-slate-400">{title}</div>}
-      {items.map(({ to, label, icon: Icon }) => (
+      {items.map(({ to, label, icon: Icon, aliases }) => (
         <NavLink
           key={to}
           to={to}
           end={to === '/' || to === '/admin'}
-          className={({ isActive }) =>
-            cn(
+          className={({ isActive }) => {
+            const active = isActive || Boolean(aliases?.some((a) => pathname === a || pathname.startsWith(`${a}/`)));
+            return cn(
               'flex items-center gap-2 rounded-md px-3 py-2 text-sm',
-              isActive ? 'bg-blue-50 font-medium text-brand dark:bg-slate-800' : 'hover:bg-slate-100 dark:hover:bg-slate-800',
-            )
-          }
+              active ? 'bg-blue-50 font-medium text-brand dark:bg-slate-800' : 'hover:bg-slate-100 dark:hover:bg-slate-800',
+            );
+          }}
         >
           <Icon size={16} /> {label}
         </NavLink>

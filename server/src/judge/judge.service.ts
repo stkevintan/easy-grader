@@ -12,11 +12,13 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
 import { In, Repository } from 'typeorm';
 import { BillingService } from '../billing/billing.service';
+import type { AuthUser } from '../common/auth.guard';
 import { rawSqlite, sqliteNow } from '../common/sqlite';
 import { APP_CONFIG, AppConfig } from '../config';
-import { GradingTask, JudgeRecord } from '../entities';
-import type { SaveRubricDto, UpsertTaskDto } from './judge.dto';
+import { GradingTask, JudgeRecord, User } from '../entities';
+import type { ListQuery, RecordFiltersQuery, SaveRubricDto, UpsertTaskDto } from './judge.dto';
 import { FlagService } from '../flags/flag.service';
+import { TraceService } from '../trace/trace.service';
 import { type CorrectionReason, type TeacherPointAdjustment } from './correction';
 import { GoldService } from './gold.service';
 import { ModelOutputError, ModelService } from './model.service';
@@ -31,6 +33,75 @@ import {
   toTaskInfo,
 } from './task-info';
 
+type SortDir = 'ASC' | 'DESC';
+
+type RecordSortField =
+  | 'id'
+  | 'createdAt'
+  | 'username'
+  | 'examTitle'
+  | 'questionNo'
+  | 'status'
+  | 'aiScore'
+  | 'finalScore'
+  | 'scoreDiff'
+  | 'confidence'
+  | 'autoSubmitted'
+  | 'latencyMs';
+
+const RECORD_SORT_COLUMNS: Record<RecordSortField, string> = {
+  id: 'r.id',
+  createdAt: 'r.createdAt',
+  username: 'u.username',
+  examTitle: 't.examTitle',
+  questionNo: 't.questionNo',
+  status: 'r.status',
+  aiScore: 'r.aiScore',
+  finalScore: 'r.finalScore',
+  scoreDiff: 'scoreDiff',
+  confidence: 'r.confidence',
+  autoSubmitted: 'r.autoSubmitted',
+  latencyMs: 'r.latencyMs',
+};
+
+export function parseRecordSorts(raw?: string): { field: RecordSortField; dir: SortDir }[] {
+  if (!raw?.trim()) return [];
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 5) throw new BadRequestException('最多支持 5 级排序');
+  const seen = new Set<RecordSortField>();
+  const out: { field: RecordSortField; dir: SortDir }[] = [];
+  for (const part of parts) {
+    const [rawField, rawDir] = part.split(':').map((s) => s.trim());
+    if (!rawField || !Object.hasOwn(RECORD_SORT_COLUMNS, rawField)) {
+      throw new BadRequestException(`不支持的排序字段：${rawField || part}`);
+    }
+    const dirUpper = (rawDir || 'desc').toUpperCase();
+    if (dirUpper !== 'ASC' && dirUpper !== 'DESC') {
+      throw new BadRequestException(`不支持的排序方向：${rawDir}`);
+    }
+    const field = rawField as RecordSortField;
+    if (seen.has(field)) continue;
+    seen.add(field);
+    out.push({ field, dir: dirUpper });
+  }
+  return out;
+}
+
+/** 题号自然排序（数字前缀按数值，非数字按文本） */
+export function compareQuestionNo(a: string, b: string): number {
+  const na = /^(\d+)/.exec(a);
+  const nb = /^(\d+)/.exec(b);
+  if (na && nb) {
+    const diff = Number(na[1]) - Number(nb[1]);
+    if (diff !== 0) return diff;
+  } else if (na) {
+    return -1;
+  } else if (nb) {
+    return 1;
+  }
+  return a.localeCompare(b, 'zh-CN', { numeric: true });
+}
+
 @Injectable()
 export class JudgeService {
   private readonly log = new Logger('Judge');
@@ -41,10 +112,12 @@ export class JudgeService {
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     @InjectRepository(GradingTask) private readonly tasks: Repository<GradingTask>,
     @InjectRepository(JudgeRecord) private readonly records: Repository<JudgeRecord>,
+    @InjectRepository(User) private readonly users: Repository<User>,
     private readonly billing: BillingService,
     private readonly model: ModelService,
     private readonly gold: GoldService,
     private readonly flags: FlagService,
+    private readonly trace: TraceService,
   ) {}
 
   // ---------- 任务 ----------
@@ -234,6 +307,8 @@ export class JudgeService {
       throw e;
     }
     rec.charged = true;
+    // 默认把答卷原图按 sha256 去重持久化（与 SAVE_TRACES 解耦，写失败仅记日志，不影响评分）
+    await this.trace.saveImage(sha256, image);
 
     const started = Date.now();
     try {
@@ -342,48 +417,231 @@ export class JudgeService {
     return { ok: true };
   }
 
-  async listRecords(userId: number, taskId: number | undefined, page = 1, pageSize = 20) {
-    const where = taskId ? { userId, taskId } : { userId };
-    const [items, total] = await this.records.findAndCount({
-      where,
-      order: { id: 'DESC' },
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    });
-    const tasks = items.length
-      ? await this.tasks.findBy({ id: In([...new Set(items.map((r) => r.taskId))]) })
-      : [];
-    const byId = new Map(tasks.map((t) => [t.id, t]));
+  /** 评分记录筛选项（普通用户强制限定本人，管理员可按用户/组织查全站） */
+  async recordFilters(actor: Pick<AuthUser, 'id' | 'role'>, q: RecordFiltersQuery = {}) {
+    const isAdmin = actor.role === 'admin';
+    const effectiveUserId = isAdmin ? q.userId : actor.id;
+    const effectiveOrgId = isAdmin ? q.orgId : undefined;
+
+    const base = () => {
+      const qb = this.records
+        .createQueryBuilder('r')
+        .leftJoin(User, 'u', 'u.id = r.userId')
+        .leftJoin(GradingTask, 't', 't.id = r.taskId');
+      if (effectiveUserId) qb.andWhere('r.userId = :uid', { uid: effectiveUserId });
+      if (effectiveOrgId) qb.andWhere('u.orgId = :orgId', { orgId: effectiveOrgId });
+      return qb;
+    };
+
+    const examRows = await base()
+      .select('DISTINCT t.examTitle', 'examTitle')
+      .andWhere("t.examTitle IS NOT NULL AND t.examTitle != ''")
+      .orderBy('t.examTitle', 'ASC')
+      .getRawMany<{ examTitle: string }>();
+
+    const qQb = base()
+      .select('DISTINCT t.questionNo', 'questionNo')
+      .andWhere("t.questionNo IS NOT NULL AND t.questionNo != ''");
+    if (q.examTitle) qQb.andWhere('t.examTitle = :examTitle', { examTitle: q.examTitle });
+    const qRows = await qQb.getRawMany<{ questionNo: string }>();
+
+    let users: { id: number; username: string }[] | undefined;
+    if (isAdmin) {
+      const uQb = this.records
+        .createQueryBuilder('r')
+        .innerJoin(User, 'u', 'u.id = r.userId')
+        .distinct(true)
+        .select('u.id', 'id')
+        .addSelect('u.username', 'username')
+        .orderBy('u.username', 'ASC');
+      if (effectiveOrgId) uQb.andWhere('u.orgId = :orgId', { orgId: effectiveOrgId });
+      const uRows = await uQb.getRawMany<{ id: number; username: string }>();
+      users = uRows.map((u) => ({ id: Number(u.id), username: u.username }));
+    }
+
     return {
-      items: items.map((r) => {
-        const task = byId.get(r.taskId);
-        if (!task) return { ...r, gradingId: r.gradingId ?? '' };
-        const view = toGradingInfo(r, task, false, this.billing.balance(userId));
-        return {
-          ...view,
-          status: r.status,
-          charged: r.charged,
-          error: r.error,
-          createdAt: r.createdAt,
-          confirmedAt: r.confirmedAt,
-        };
-      }),
-      total,
-      page,
-      pageSize,
+      examTitles: examRows.map((r) => r.examTitle),
+      questionNos: qRows.map((r) => r.questionNo).sort(compareQuestionNo),
+      ...(users ? { users } : {}),
     };
   }
 
-  /** 单条评分记录详情；只能看自己的 */
-  async recordDetail(userId: number, gradingId: string) {
-    const r = await this.records.findOneBy({ userId, gradingId });
+  /** 统一的评分记录分页列表（支持原图标记、联动筛选、多重排序；普通用户仅看本人，管理员可看全站） */
+  async listRecords(actor: Pick<AuthUser, 'id' | 'role'>, q: ListQuery = {}) {
+    const isAdmin = actor.role === 'admin';
+    const page = Math.max(1, q.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, q.pageSize ?? 20));
+    const skip = (page - 1) * pageSize;
+    const sorts = parseRecordSorts(q.sort);
+
+    const effectiveUserId = isAdmin ? q.userId : actor.id;
+    const effectiveOrgId = isAdmin ? q.orgId : undefined;
+
+    const qb = this.records
+      .createQueryBuilder('r')
+      .leftJoin(User, 'u', 'u.id = r.userId')
+      .leftJoin(GradingTask, 't', 't.id = r.taskId')
+      .select([
+        'r.id AS id',
+        'r.gradingId AS gradingId',
+        'r.userId AS userId',
+        'u.username AS username',
+        'u.credits AS userCredits',
+        'r.taskId AS taskId',
+        't.examTitle AS examTitle',
+        't.questionNo AS questionNo',
+        't.platformHost AS platformHost',
+        't.maxScore AS maxScore',
+        'r.status AS status',
+        'r.aiScore AS aiScore',
+        'r.finalScore AS finalScore',
+        'r.confidence AS confidence',
+        'r.autoSubmitted AS autoSubmitted',
+        'r.charged AS charged',
+        'r.model AS model',
+        'r.modelProfile AS modelProfile',
+        'r.latencyMs AS latencyMs',
+        'r.error AS error',
+        'r.createdAt AS createdAt',
+        'r.confirmedAt AS confirmedAt',
+        'r.imageSha256 AS imageSha256',
+        'r.reasons AS reasons',
+        'r.comment AS comment',
+        'r.ocrText AS ocrText',
+      ])
+      .offset(skip)
+      .limit(pageSize);
+
+    if (sorts.some((s) => s.field === 'questionNo')) {
+      qb.addSelect("CASE WHEN t.questionNo GLOB '[0-9]*' THEN CAST(t.questionNo AS INTEGER) ELSE 999999 END", 'questionNoNum');
+      qb.addSelect(
+        "CASE WHEN instr(t.questionNo, '.') > 0 AND substr(t.questionNo, instr(t.questionNo, '.') + 1) GLOB '[0-9]*' THEN CAST(substr(t.questionNo, instr(t.questionNo, '.') + 1) AS INTEGER) ELSE -1 END",
+        'questionNoSubNum',
+      );
+    }
+    if (sorts.some((s) => s.field === 'scoreDiff')) {
+      qb.addSelect('CASE WHEN r.finalScore IS NULL OR r.aiScore IS NULL THEN NULL ELSE ABS(r.finalScore - r.aiScore) END', 'scoreDiff');
+    }
+
+    if (effectiveUserId) qb.andWhere('r.userId = :uid', { uid: effectiveUserId });
+    if (effectiveOrgId) qb.andWhere('u.orgId = :orgId', { orgId: effectiveOrgId });
+    if (q.taskId) qb.andWhere('r.taskId = :taskId', { taskId: q.taskId });
+    if (q.examTitle) qb.andWhere('t.examTitle = :examTitle', { examTitle: q.examTitle });
+    if (q.questionNo) qb.andWhere('t.questionNo = :questionNo', { questionNo: q.questionNo });
+    if (q.status) qb.andWhere('r.status = :status', { status: q.status });
+    if (q.autoSubmitted === 'true') qb.andWhere('r.autoSubmitted = 1');
+    if (q.autoSubmitted === 'false') qb.andWhere('r.autoSubmitted = 0');
+    if (q.q) {
+      const like = { q: `%${q.q}%` };
+      if (isAdmin) {
+        qb.andWhere('(u.username LIKE :q OR t.examTitle LIKE :q OR t.questionNo LIKE :q OR t.platformHost LIKE :q)', like);
+      } else {
+        qb.andWhere('(t.examTitle LIKE :q OR t.questionNo LIKE :q OR t.platformHost LIKE :q)', like);
+      }
+    }
+
+    if (sorts.length === 0) {
+      qb.orderBy('r.id', 'DESC');
+    } else {
+      for (const s of sorts) {
+        if (s.field === 'questionNo') {
+          qb.addOrderBy('questionNoNum', s.dir);
+          qb.addOrderBy('questionNoSubNum', s.dir);
+          qb.addOrderBy('t.questionNo', s.dir);
+        } else {
+          qb.addOrderBy(RECORD_SORT_COLUMNS[s.field], s.dir);
+        }
+      }
+      if (!sorts.some((s) => s.field === 'id')) {
+        qb.addOrderBy('r.id', 'DESC');
+      }
+    }
+
+    const toIsoUtc = (v: unknown): string | null => {
+      if (v == null || v === '') return null;
+      if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString();
+      const s = String(v).trim();
+      const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s) ? s.replace(' ', 'T') + 'Z' : s;
+      const d = new Date(normalized);
+      return Number.isNaN(d.getTime()) ? s : d.toISOString();
+    };
+    const parseReasons = (v: unknown): string[] => {
+      if (Array.isArray(v)) return v.map(String);
+      if (typeof v === 'string' && v.trim()) {
+        try {
+          const parsed = JSON.parse(v);
+          return Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch {
+          return [];
+        }
+      }
+      return [];
+    };
+
+    const rawItems = await qb.getRawMany();
+    const total = await qb.getCount();
+    const items = await Promise.all(
+      rawItems.map(async (row) => {
+        const { imageSha256, ocrText, reasons: rawReasons, comment: rawComment, userCredits, questionNoNum: _qNum, questionNoSubNum: _qSubNum, scoreDiff: _sd, ...rest } = row;
+        const img = typeof imageSha256 === 'string' ? await this.trace.findImage(Number(row.id), imageSha256) : null;
+        const autoSubmitted = Boolean(row.autoSubmitted);
+        const reasons = parseReasons(rawReasons);
+        const comment = typeof rawComment === 'string' ? rawComment : '';
+        return {
+          ...rest,
+          gradingId: row.gradingId ?? '',
+          charged: Boolean(row.charged),
+          autoSubmitted,
+          createdAt: toIsoUtc(row.createdAt) ?? row.createdAt,
+          confirmedAt: toIsoUtc(row.confirmedAt),
+          // 保留原有 /api/records 响应契约字段（向后兼容旧前端与扩展消费方）
+          score: row.aiScore ?? 0,
+          modifiedScore: row.finalScore ?? null,
+          isAuto: autoSubmitted,
+          reason: reasons.join('\n') || comment,
+          reasons,
+          comment,
+          ocr: typeof ocrText === 'string' ? ocrText : '',
+          cached: false,
+          balance: userCredits != null ? Number(userCredits) : 0,
+          hasImage: img !== null,
+        };
+      }),
+    );
+    return { items, total, page, pageSize };
+  }
+
+  /** 查找评分记录对应的原图（普通用户仅能看自己的，管理员可看全站；支持数字 id 或 gradingId） */
+  async findRecordImage(actor: Pick<AuthUser, 'id' | 'role'>, idOrGradingId: string) {
+    const isNumeric = /^\d+$/.test(idOrGradingId);
+    const where = isNumeric ? { id: Number(idOrGradingId) } : { gradingId: idOrGradingId };
+    const rec = await this.records.findOne({ where, select: ['id', 'userId', 'imageSha256'] });
+    if (!rec) throw new NotFoundException('评分记录不存在');
+    if (actor.role !== 'admin' && rec.userId !== actor.id) {
+      throw new NotFoundException('评分记录不存在');
+    }
+    const img = await this.trace.findImage(rec.id, rec.imageSha256);
+    if (!img) throw new NotFoundException('该记录未保存原始图片');
+    return { id: rec.id, ...img };
+  }
+
+  /** 单条评分记录详情；普通用户只能看自己的，管理员可看全站任意记录 */
+  async recordDetail(actor: Pick<AuthUser, 'id' | 'role'>, gradingId: string) {
+    const where = actor.role === 'admin' ? { gradingId } : { userId: actor.id, gradingId };
+    const r = await this.records.findOneBy(where);
     if (!r) return null;
     const task = await this.tasks.findOneBy({ id: r.taskId });
     // 任务被删掉时详情字段不全，按不存在处理，避免前端读到缺字段的对象
     if (!task) return null;
-    const view = toGradingInfo(r, task, false, this.billing.balance(userId));
+    const owner = await this.users.findOne({ where: { id: r.userId }, select: ['id', 'username'] });
+    const img = await this.trace.findImage(r.id, r.imageSha256);
+    const view = toGradingInfo(r, task, false, this.billing.balance(r.userId));
     return {
       ...view,
+      id: r.id,
+      userId: r.userId,
+      username: owner?.username ?? '',
+      hasImage: img !== null,
       status: r.status,
       charged: r.charged,
       error: r.error,

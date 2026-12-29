@@ -103,9 +103,22 @@ export class ConfirmDto {
 export class ListQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) pageSize?: number;
-  @IsOptional() @Type(() => Number) @IsInt() taskId?: number;
-  @IsOptional() @Type(() => Number) @IsInt() userId?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) taskId?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) userId?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) orgId?: number;
   @IsOptional() @IsString() @Length(0, 100) q?: string;
+  @IsOptional() @IsString() @MaxLength(200) examTitle?: string;
+  @IsOptional() @IsString() @MaxLength(100) questionNo?: string;
+  @IsOptional() @IsIn(['done', 'failed']) status?: 'done' | 'failed';
+  @IsOptional() @IsIn(['true', 'false']) autoSubmitted?: 'true' | 'false';
+  /** 多重排序，例如 `examTitle:asc,questionNo:asc,createdAt:desc` */
+  @IsOptional() @IsString() @MaxLength(200) sort?: string;
+}
+
+export class RecordFiltersQuery {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) userId?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) orgId?: number;
+  @IsOptional() @IsString() @MaxLength(200) examTitle?: string;
 }
 
 export class AssistOcrDto {
