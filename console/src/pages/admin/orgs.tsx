@@ -213,7 +213,7 @@ function MembersDialog({ org, onClose }: { org: AdminOrg; onClose: () => void })
                     <LinkBtn
                       onClick={() => {
                         onClose();
-                        navigate(`/admin/records?userId=${m.id}`);
+                        navigate(`/records?userId=${m.id}`);
                       }}
                     >
                       评分记录

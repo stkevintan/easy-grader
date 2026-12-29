@@ -33,9 +33,13 @@ describe('系统管理入口', () => {
     expect(screen.getByText('我的首页')).toBeInTheDocument();
   });
 
-  it('管理员能看到系统管理并打开概览', () => {
+  it('管理员能看到精简后的系统管理且全站只有一个评分记录入口', () => {
     renderAs('admin', '/admin');
     expect(screen.getByText('系统管理')).toBeInTheDocument();
     expect(screen.getByText('系统概览')).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: '评分记录' })).toHaveLength(1);
+    expect(screen.getByRole('link', { name: '用户与组织' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '兑换与邀请' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '模型与开关' })).toBeInTheDocument();
   });
 });

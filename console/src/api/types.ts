@@ -92,30 +92,48 @@ export interface TaskInfo {
 }
 
 export interface RecordItem {
+  id: number;
   gradingId: string;
+  userId: number;
+  username?: string | null;
   taskId: number;
+  examTitle?: string | null;
+  questionNo?: string | null;
+  platformHost?: string | null;
   score: number;
-  maxScore: number;
-  reason: string;
-  reasons: string[];
-  comment: string;
+  aiScore: number | null;
+  maxScore: number | null;
+  reason?: string;
+  reasons?: string[];
+  comment?: string;
+  finalScore: number | null;
   modifiedScore: number | null;
   correctionReason?: 'ocr_error' | 'too_lenient' | 'too_strict' | 'other' | null;
   correctionNote?: string | null;
+  autoSubmitted: boolean;
   isAuto: boolean;
-  confidence: number;
+  confidence: number | null;
   model: string;
+  modelProfile: string;
+  latencyMs: number;
   status: 'done' | 'failed';
   charged: boolean;
   error: string;
   createdAt: string;
   confirmedAt: string | null;
+  hasImage: boolean;
+}
+
+export interface RecordFilters {
+  examTitles: string[];
+  questionNos: string[];
+  users?: { id: number; username: string }[];
 }
 
 export interface RecordDetail extends RecordItem {
   ocr: string;
-  modelProfile: string;
-  latencyMs: number;
+  reasons: string[];
+  comment: string;
   task: {
     examTitle: string;
     questionNo: string;

@@ -39,6 +39,9 @@ export interface AppConfig {
     twoPass: boolean;
   };
   maxImageBytes: number;
+  /** 把每次评分的答卷原始图片按 sha256 去重持久化保存到本地，供控制台查看与复盘 */
+  saveImages: boolean;
+  imagesDir: string;
   /** 把每次评分的题目、图片、模型原始输出（含思考过程）保存到本地，用于离线评测 */
   saveTraces: boolean;
   traceDir: string;
@@ -202,6 +205,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ocr: {
       twoPass: bool(env.OCR_TWO_PASS, true),
     },
+    saveImages: bool(env.SAVE_IMAGES, true),
+    imagesDir: env.IMAGES_DIR ? resolve(env.IMAGES_DIR) : dbPath === ':memory:' ? '' : resolve(dirname(dbPath), 'images'),
     saveTraces: bool(env.SAVE_TRACES, false),
     traceDir: env.TRACE_DIR ? resolve(env.TRACE_DIR) : resolve('data/traces'),
     gold: {

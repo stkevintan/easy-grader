@@ -110,7 +110,7 @@ describe('Admin records: original image, filters, and multi-column sort', () => 
     const sha4 = 'd'.repeat(64);
 
     const r1 = await records.save(records.create({
-      gradingId: 'g-1',
+      gradingId: 'gid-001',
       userId: teacher.id,
       taskId: t1.id,
       imageSha256: sha1,
@@ -122,7 +122,7 @@ describe('Admin records: original image, filters, and multi-column sort', () => 
       latencyMs: 1200,
     }));
     const r2 = await records.save(records.create({
-      gradingId: 'g-2',
+      gradingId: 'gid-002',
       userId: teacher.id,
       taskId: t2.id,
       imageSha256: sha2,
@@ -134,7 +134,7 @@ describe('Admin records: original image, filters, and multi-column sort', () => 
       latencyMs: 2500,
     }));
     await records.save(records.create({
-      gradingId: 'g-3',
+      gradingId: 'gid-003',
       userId: admin.id,
       taskId: t3.id,
       imageSha256: sha3,
@@ -147,7 +147,7 @@ describe('Admin records: original image, filters, and multi-column sort', () => 
       error: 'timeout',
     }));
     await records.save(records.create({
-      gradingId: 'g-4',
+      gradingId: 'gid-004',
       userId: teacher.id,
       taskId: t1.id,
       imageSha256: sha4,
@@ -278,5 +278,75 @@ describe('Admin records: original image, filters, and multi-column sort', () => 
       .query({ sort: 'id:asc,createdAt:desc,username:asc,examTitle:asc,questionNo:asc,status:asc' })
       .set('authorization', `Bearer ${adminToken}`)
       .expect(400);
+  });
+
+  it('unifies /api/records with role-scoped visibility, filters, detail hasImage, and image streaming', async () => {
+    // 管理员通过统一 /api/records 能看到全部记录与 users 筛选项
+    const adminFilters = await request(app.getHttpServer())
+      .get('/api/records/filters')
+      .set('authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(adminFilters.body.users?.length).toBeGreaterThanOrEqual(1);
+
+    const adminList = await request(app.getHttpServer())
+      .get('/api/records')
+      .query({ examTitle: '期中语文', sort: 'questionNo:asc,aiScore:asc' })
+      .set('authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(adminList.body.total).toBe(3);
+    const recWithImg = adminList.body.items.find((r: any) => r.id === recWithImageId);
+    expect(recWithImg).toBeDefined();
+    expect(recWithImg.hasImage).toBe(true);
+
+    // 管理员能查看他人记录的详情与原图
+    const adminDetail = await request(app.getHttpServer())
+      .get(`/api/records/${recWithImg.gradingId}`)
+      .set('authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(adminDetail.body.hasImage).toBe(true);
+    expect(adminDetail.body.username).toBe('teacher1');
+
+    const adminImg = await request(app.getHttpServer())
+      .get(`/api/records/${recWithImageId}/image`)
+      .set('authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(adminImg.headers['cache-control']).toBe('no-store');
+    expect(Buffer.compare(adminImg.body, PNG_BYTES)).toBe(0);
+
+    // 本人也能通过 /api/records/:id/image 查看自己记录的原图
+    const ownerImg = await request(app.getHttpServer())
+      .get(`/api/records/${recWithImageId}/image`)
+      .set('authorization', `Bearer ${userToken}`)
+      .expect(200);
+    expect(Buffer.compare(ownerImg.body, PNG_BYTES)).toBe(0);
+
+    // 另一名普通教师看不到 teacher1 的记录、详情和原图（即使显式传 userId）
+    await request(app.getHttpServer())
+      .post('/api/admin/users')
+      .set('authorization', `Bearer ${adminToken}`)
+      .send({ username: 'teacher2', password: 'password123', role: 'user', credits: 10 })
+      .expect(201);
+    const otherLogin = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ username: 'teacher2', password: 'password123' })
+      .expect(200);
+    const otherToken = otherLogin.body.token as string;
+
+    const otherList = await request(app.getHttpServer())
+      .get('/api/records')
+      .query({ userId: 2 })
+      .set('authorization', `Bearer ${otherToken}`)
+      .expect(200);
+    expect(otherList.body.total).toBe(0);
+
+    await request(app.getHttpServer())
+      .get(`/api/records/${recWithImageId}/image`)
+      .set('authorization', `Bearer ${otherToken}`)
+      .expect(404);
+
+    await request(app.getHttpServer())
+      .get(`/api/records/${recWithImg.gradingId}`)
+      .set('authorization', `Bearer ${otherToken}`)
+      .expect(404);
   });
 });

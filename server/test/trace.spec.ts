@@ -69,4 +69,23 @@ describe('trace 的模型快照', () => {
     const trace = JSON.parse(readFileSync(join(dir, json), 'utf8')) as { modelConfig: Record<string, unknown> };
     expect(trace.modelConfig).toMatchObject({ name: 'new-model', reasoningEffort: 'high' });
   });
+
+  it('saveTraces=false 时仍通过 saveImages 把原图按 sha256 去重落盘并可被 findImage 读取', async () => {
+    const imagesDir = mkdtempSync(join(tmpdir(), 'eg-images-'));
+    const traceDir = mkdtempSync(join(tmpdir(), 'eg-trace-empty-'));
+    const cfg = { saveImages: true, imagesDir, saveTraces: false, traceDir } as unknown as AppConfig;
+    const svc = new TraceService(cfg, { config: () => ({}) } as never);
+    const sha = 'c'.repeat(64);
+    const payload = Buffer.from('hello-png-bytes');
+    const dataUrl = `data:image/png;base64,${payload.toString('base64')}`;
+
+    await svc.saveImage(sha, dataUrl);
+    await svc.saveImage(sha, dataUrl);
+
+    expect(readdirSync(imagesDir)).toEqual([`${sha}.png`]);
+    const found = await svc.findImage(99, sha);
+    expect(found).not.toBeNull();
+    expect(found?.mime).toBe('image/png');
+    expect(Buffer.compare(readFileSync(found!.path), payload)).toBe(0);
+  });
 });

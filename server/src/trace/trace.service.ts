@@ -105,12 +105,48 @@ export class TraceService {
     return this.cfg.saveTraces;
   }
 
-  /** 查找某条评分记录已落盘的答卷原图（不受当前 saveTraces 开关影响，历史已存原图仍可读取） */
+  /** 将答卷原图按 sha256 去重持久化到 imagesDir（与 SAVE_TRACES 解耦，默认开启；写失败仅记日志） */
+  async saveImage(sha256: string, imageDataUrl: string): Promise<void> {
+    if (!this.cfg.saveImages || !this.cfg.imagesDir) return;
+    if (!/^[0-9a-f]{64}$/i.test(sha256)) return;
+    try {
+      const comma = imageDataUrl.indexOf(',');
+      if (comma <= 5) return;
+      const semi = imageDataUrl.indexOf(';');
+      const mime = semi > 5 && semi < comma ? imageDataUrl.slice(5, semi).toLowerCase() : 'image/jpeg';
+      const ext = IMAGE_EXT[mime] ?? 'jpg';
+      const target = join(this.cfg.imagesDir, `${sha256.toLowerCase()}.${ext}`);
+      try {
+        await access(target);
+        return; // 同 sha256 已存在，直接跳过写入
+      } catch {
+        // 文件不存在，继续落盘
+      }
+      await mkdir(this.cfg.imagesDir, { recursive: true });
+      await writeFile(target, Buffer.from(imageDataUrl.slice(comma + 1), 'base64'));
+    } catch (e) {
+      this.log.warn(`保存答卷原图失败：${(e as Error).message}`);
+    }
+  }
+
+  /** 查找某条评分记录已落盘的答卷原图：优先读持久化 imagesDir，再兼容历史 traceDir */
   async findImage(recordId: number, imageSha256: string): Promise<{ path: string; mime: string } | null> {
     if (!Number.isInteger(recordId) || recordId <= 0 || !/^[0-9a-f]{12,64}$/i.test(imageSha256)) {
       return null;
     }
-    const base = `${recordId}-${imageSha256.slice(0, 12)}`;
+    const shaLower = imageSha256.toLowerCase();
+    if (this.cfg.imagesDir && shaLower.length === 64) {
+      for (const [ext, mime] of EXT_MIME) {
+        const p = join(this.cfg.imagesDir, `${shaLower}.${ext}`);
+        try {
+          await access(p);
+          return { path: p, mime };
+        } catch {
+          // 继续尝试下一个扩展名
+        }
+      }
+    }
+    const base = `${recordId}-${shaLower.slice(0, 12)}`;
     for (const [ext, mime] of EXT_MIME) {
       const p = join(this.cfg.traceDir, `${base}.${ext}`);
       try {
