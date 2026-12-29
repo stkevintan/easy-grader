@@ -5,6 +5,7 @@
 import type { AdapterConfig, TextSource } from '../shared/adapter-config';
 import { backgroundUrl, picElements } from './capture';
 import { clickElement, isVisible, queryAll, queryOne, readText, setInputValue } from './dom';
+import { computeElementVisibleCrop, computeElementVisibleRect } from './layout-geometry';
 
 export class AdapterError extends Error {}
 
@@ -69,15 +70,17 @@ function pixelHash(
   let hash = 0x811c9dc5;
   let first = -1;
   let uniform = true;
+  let allTransparent = true;
   for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] !== 0) allTransparent = false;
     const v = (d[i] * 3 + d[i + 1] * 5 + d[i + 2] + d[i + 3] * 7) & 0xffff;
     if (first < 0) first = v;
     else if (v !== first) uniform = false;
     hash ^= v;
     hash = Math.imul(hash, 0x01000193);
   }
-  // 纯色（被清空、还没画上答卷）属于过渡状态
-  if (uniform) return 'blank#loading';
+  // 全透明空画布（如未绘制的批注覆盖层）与不透明纯色（被清空、还没画上答卷）区分标记，均属于 #loading 过渡状态
+  if (uniform) return allTransparent ? 'transparent#loading' : 'blank#loading';
   return (hash >>> 0).toString(36);
 }
 
@@ -161,7 +164,7 @@ export function fingerprintParts(cfg: AdapterConfig): string[] {
         try {
           const crop = intersectCrop(r, vx1, vy1, vx2, vy2, canvas.width, canvas.height);
           const hash = pixelHash(canvas, canvas.width, canvas.height, crop);
-          return { fp: `${canvas.width}x${canvas.height}:${hash}`, blankCanvas: hash === 'blank#loading' };
+          return { fp: `${canvas.width}x${canvas.height}:${hash}`, blankCanvas: hash === 'blank#loading' || hash === 'transparent#loading' };
         } catch {
           return { fp: tainted ?? `${canvas.width}x${canvas.height}`, blankCanvas: false };
         }
@@ -191,38 +194,50 @@ export function fingerprintParts(cfg: AdapterConfig): string[] {
   } catch {
     return [];
   }
+  const visibleCropSuffix = (target: HTMLElement): string | null => {
+    if (!cfg.pics.useVisibleCrop) return '';
+    const { pixelRect, visiblePixelRect } = computeElementVisibleRect(target);
+    if (!visiblePixelRect) return null;
+    const crop = computeElementVisibleCrop(pixelRect, visiblePixelRect);
+    if (!crop) return '';
+    return `@${crop.x.toFixed(2)},${crop.y.toFixed(2)},${crop.w.toFixed(2)},${crop.h.toFixed(2)}`;
+  };
   const parts = els
     .map((el) => {
       if (cfg.pics.type === 'background') return backgroundUrl(el) ?? '';
       const img = el instanceof HTMLImageElement ? el : el.querySelector('img');
       if (cfg.pics.type === 'img' && img) {
+        const cropTag = visibleCropSuffix(img);
+        if (cropTag === null) return 'hidden#loading';
         const src = img.currentSrc || img.src;
         // 图片还在加载时尺寸为 0，先只用地址，等加载完下一轮轮询会得到完整指纹
         if (!img.complete || !img.naturalWidth) return `${src}#loading`;
         try {
-          return `${src}#${pixelHash(img, img.naturalWidth, img.naturalHeight)}`;
+          return `${src}#${pixelHash(img, img.naturalWidth, img.naturalHeight)}${cropTag}`;
         } catch {
-          return src; // 跨域图片读不到像素，只能比地址
+          return `${src}${cropTag}`; // 跨域图片读不到像素，只能比地址
         }
       }
       const canvas = el instanceof HTMLCanvasElement ? el : el.querySelector('canvas');
       if (canvas) {
+        const cropTag = visibleCropSuffix(canvas);
+        if (cropTag === null) return 'hidden#loading';
         const tainted = canvas.getAttribute('data-eg-src');
         if (!canvas.width || !canvas.height) return tainted ?? '';
         try {
-          return `${canvas.width}x${canvas.height}:${pixelHash(canvas, canvas.width, canvas.height)}`;
+          return `${canvas.width}x${canvas.height}:${pixelHash(canvas, canvas.width, canvas.height)}${cropTag}`;
         } catch {
-          return tainted ?? `${canvas.width}x${canvas.height}`;
+          return `${tainted ?? `${canvas.width}x${canvas.height}`}${cropTag}`;
         }
       }
       // region：用元素内文本 + 尺寸凑一个（区域截图的平台通常也会换文本）
       const r = el.getBoundingClientRect();
       return `${Math.round(r.width)}x${Math.round(r.height)}:${readText(el).slice(0, 200)}`;
     });
-  // overlay 叠加模式下，透明空白批注层可能始终为 blank#loading；只要已有非空白有效底图，即忽略空白覆盖层
+  // overlay 叠加模式下，仅忽略全透明的空白批注覆盖层，保留不透明纯白底图的 blank#loading 状态
   if (cfg.pics.stitch === 'overlay' && parts.length > 1) {
-    const nonBlank = parts.filter((p) => !p.endsWith('blank#loading'));
-    if (nonBlank.length > 0) return nonBlank;
+    const nonTransparent = parts.filter((p) => !p.includes('transparent#loading'));
+    if (nonTransparent.length > 0) return nonTransparent;
   }
   return parts;
 }

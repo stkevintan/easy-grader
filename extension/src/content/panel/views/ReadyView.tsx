@@ -85,7 +85,7 @@ export function ReadyView({ task }: Props) {
         <div class="img-bar-tags">
           <span class="img-bar-title">答卷图像</span>
           {taskImageOpts.value.crop && <span class="chip on">已切题</span>}
-          {(taskImageOpts.value.stitch === 'horizontal' || preset.value?.config?.pics?.stitch === 'horizontal') && <span class="chip on">横向拼接</span>}
+          {(taskImageOpts.value.stitch ?? preset.value?.config?.pics?.stitch) === 'horizontal' && <span class="chip on">横向拼接</span>}
           {preset.value?.config?.pics?.stitch === 'overlay' && <span class="chip on">重叠合成</span>}
           {preset.value?.config?.pics?.autoDetectOnResize && <span class="chip on">AI 区域</span>}
         </div>
