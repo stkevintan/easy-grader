@@ -353,6 +353,8 @@ async function handle(req: BgRequest, sender: Sender): Promise<unknown> {
       return api('PUT', '/api/tasks', req.task);
     case 'assist.ocr':
       return api('POST', '/api/assist/ocr', { image: req.image }, 90_000);
+    case 'assist.detectLayout':
+      return api('POST', '/api/assist/detect-layout', { image: req.image, candidates: req.candidates }, 90_000);
     case 'assist.optimizeRubric':
       return api('POST', '/api/assist/optimize-rubric', {
         subject: req.subject,

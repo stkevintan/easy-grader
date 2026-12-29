@@ -8,7 +8,16 @@ import { signal, computed } from '@preact/signals';
 import type { AdapterConfig } from '../../shared/adapter-config';
 import type { ClientFlags, GradingInfo, PublicUser, Settings, TaskImageOptions, TaskInfo } from '../../shared/protocol';
 import { SAFE_FLAGS, compareVersions } from '../../shared/protocol';
+import type { AiLayoutProposal } from '../layout-detect';
 import { TaskForm } from './forms/task-form';
+
+export interface PendingLayoutProposal {
+  proposal: AiLayoutProposal;
+  source: 'manual' | 'resize';
+  target: 'adapt' | 'preset';
+  draft?: AdapterConfig;
+  onApplied?: () => void;
+}
 
 // ---------- 状态机类型 ----------
 
@@ -84,6 +93,10 @@ export const taskImageOpts   = signal<TaskImageOptions>({});
 export const detectedBoxCount = signal(1);
 /** 适配向导点选中：面板收成一条，让出页面操控权 */
 export const isPicking        = signal(false);
+/** 正在进行整页 AI 答卷布局扫描 */
+export const layoutDetecting  = signal(false);
+/** AI 扫描出的待用户确认布局方案 */
+export const layoutProposal   = signal<PendingLayoutProposal | null>(null);
 
 export function taskAutoEnterKey(host: string, task: Pick<TaskInfo, 'exam'>): string {
   return `${host}::${task.exam.exam}::${task.exam.q_index}`;

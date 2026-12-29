@@ -3,15 +3,16 @@
  *
  * 只操作 store 信号，不直接改 DOM；组件只需读信号和调这里的函数。
  */
-import type { AdapterConfig } from '../../shared/adapter-config';
+import type { AdapterConfig, PicStitch } from '../../shared/adapter-config';
 import type { CorrectionPayload, FlagsResult, GradingInfo, TaskImageOptions, TaskInfo } from '../../shared/protocol';
 import { BgError, bg } from '../../shared/protocol';
 import { signal } from '@preact/signals';
 import { AdapterError, confirmUnchanged, fingerprint, fingerprintParts, isTransientFingerprint, readPaperInfo, readScore, rejectText, scoreInputCount, setScore, submit, typeScore, verifyScore, waitForNext, waitForNextOrReject } from '../adapter';
 import { captureAnswer } from '../capture';
 import { normalizeCropRect } from '../image-ops';
+import { buildProposalPicConfig, clearLayoutOverlay, detectPageLayoutWithAI, scanLayoutCandidates } from '../layout-detect';
 import {
-  autoAttempted, autoConfirmPending, autoPaused, batchCount, clearNotice, committing, compactMode, detectedBoxCount, effectiveMinConfidence, extVersion, flags, judgeCandidate, outdated, lastFingerprint, lastImage, mode, notice,
+  autoAttempted, autoConfirmPending, autoPaused, batchCount, clearNotice, committing, compactMode, detectedBoxCount, effectiveMinConfidence, extVersion, flags, judgeCandidate, layoutDetecting, layoutProposal, outdated, lastFingerprint, lastImage, mode, notice,
   ocrKeywords, preset, sessionCount, setNotice, settings, state, subjects, targetCount, targetCountError, targetCountInput, taskAutoEnterKey, taskImageOpts, user,
 } from './store';
 import { TaskForm } from './forms/task-form';
@@ -156,6 +157,105 @@ export async function updateTaskImageOpts(task: TaskInfo, patch: Partial<TaskIma
 export function openCropPreview(task: TaskInfo) {
   clearNotice();
   state.value = { view: 'crop-preview', task };
+}
+
+// ---------- AI 整页答卷布局识别 + 用户确认 ----------
+
+export async function triggerAiLayoutDetect(opts: {
+  source: 'manual' | 'resize';
+  target: 'adapt' | 'preset';
+  draft?: AdapterConfig;
+  onApplied?: () => void;
+}) {
+  if (layoutDetecting.value) return;
+  layoutDetecting.value = true;
+  if (opts.source === 'manual') {
+    setNotice('info', '正在扫描页面并请 AI 分析答卷区域与拼接方式…');
+  }
+  try {
+    const proposal = await detectPageLayoutWithAI();
+    layoutProposal.value = {
+      proposal,
+      source: opts.source,
+      target: opts.target,
+      draft: opts.draft,
+      onApplied: opts.onApplied,
+    };
+    if (opts.source === 'manual') clearNotice();
+  } catch (e) {
+    if (opts.source === 'manual') {
+      setNotice('error', `AI 识别答卷区域失败：${errText(e)}`);
+    } else {
+      setNotice('warn', `窗口缩放后 AI 重识别失败：${errText(e)}（可随时手动点「AI 识别区域」重试）`);
+    }
+  } finally {
+    layoutDetecting.value = false;
+  }
+}
+
+export async function confirmLayoutProposal(stitchOverride?: PicStitch) {
+  const pending = layoutProposal.value;
+  if (!pending) return;
+  const { proposal } = pending;
+  const { picConfig } = buildProposalPicConfig(proposal.plan, proposal.candidates, stitchOverride);
+
+  layoutProposal.value = null;
+  clearLayoutOverlay();
+  lastFingerprint.value = '';
+  autoAttempted.value = '';
+
+  if (pending.target === 'adapt' && pending.draft) {
+    pending.draft.pics = picConfig;
+    pending.onApplied?.();
+    setNotice('ok', `已确认使用 AI 识别的答卷区域（${picConfig.type}${picConfig.multiple ? ` · ${picConfig.stitch === 'horizontal' ? '左右拼接' : picConfig.stitch === 'overlay' ? '重叠合成' : '上下拼接'}` : ''}）`);
+    return;
+  }
+
+  const cur = preset.value;
+  if (cur) {
+    const nextConfig: AdapterConfig = { ...cur.config, pics: picConfig };
+    preset.value = { ...cur, config: nextConfig };
+    // 尝试将确认后的布局持久化到当前预设；若用户对公共预设无写权限，仍保留本次会话内存生效
+    try {
+      const saved = await bg<import('../../shared/protocol').Preset>({
+        cmd: 'adapter.save',
+        name: cur.name,
+        hostPattern: cur.hostPattern,
+        pathPattern: cur.pathPattern,
+        config: nextConfig,
+      });
+      preset.value = saved;
+    } catch { /* non-blocking: session config already updated */ }
+  }
+  pending.onApplied?.();
+  setNotice('ok', '已确认更新答卷区域，下次判题将按此区域抓取');
+}
+
+export function dismissLayoutProposal() {
+  layoutProposal.value = null;
+  clearLayoutOverlay();
+}
+
+/** 窗口大小变化（resize 防抖）后按需触发整页 AI 重扫并弹出确认卡片 */
+export function maybeRedetectOnResize() {
+  if (!user.value || layoutDetecting.value || isAuto.value || committing.value) return;
+  const s = state.value;
+  if (s.view !== 'ready' && s.view !== 'adapt' && s.view !== 'crop-preview' && s.view !== 'result') return;
+
+  const pics = s.view === 'adapt' ? s.draft.pics : preset.value?.config.pics;
+  if (!pics || !pics.selectors.length) return;
+
+  const shouldScan =
+    Boolean(pics.autoDetectOnResize) ||
+    pics.type === 'region' ||
+    (pics.type === 'canvas' && scanLayoutCandidates().filter((c) => c.tag === 'canvas').length > 1);
+  if (!shouldScan) return;
+
+  void triggerAiLayoutDetect({
+    source: 'resize',
+    target: s.view === 'adapt' ? 'adapt' : 'preset',
+    draft: s.view === 'adapt' ? s.draft : undefined,
+  });
 }
 
 export function closeCropPreview(task: TaskInfo) {

@@ -19,6 +19,7 @@ import { ThrottleBucket } from '../common/throttler.guard';
 import { AuthUser, CurrentUser } from '../common/auth.guard';
 import {
   AssistCheckContentDto,
+  AssistDetectLayoutDto,
   AssistOcrDto,
   AssistOptimizeRubricDto,
   ConfirmDto,
@@ -151,6 +152,13 @@ export class JudgeController {
   @Post('assist/ocr')
   assistOcr(@CurrentUser() u: AuthUser, @Body() dto: AssistOcrDto) {
     return this.judge.assistOcr(u.id, dto.image);
+  }
+
+  @ThrottleBucket('judge')
+  @HttpCode(200)
+  @Post('assist/detect-layout')
+  assistDetectLayout(@CurrentUser() u: AuthUser, @Body() dto: AssistDetectLayoutDto) {
+    return this.judge.assistDetectLayout(u.id, dto.image, dto.candidates);
   }
 
   @ThrottleBucket('judge')

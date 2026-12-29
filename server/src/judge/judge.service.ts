@@ -409,6 +409,24 @@ export class JudgeService {
     return this.model.ocrDocumentImage(image, ocrProfile);
   }
 
+  /** AI 整页布局识别：分析候选 canvas/img 组合关系与真实可见区（不扣阅卷次数） */
+  async assistDetectLayout(
+    userId: number,
+    image: string,
+    candidates: {
+      id: number;
+      tag: 'canvas' | 'img';
+      rect: { x: number; y: number; w: number; h: number };
+      visibleRect: { x: number; y: number; w: number; h: number };
+      clipped: boolean;
+      overlaps?: number[];
+    }[],
+  ) {
+    this.decodeImage(image);
+    const ocrProfile = await this.flags.get<string>('ocr_model', userId);
+    return this.model.detectPageLayout(image, candidates, ocrProfile);
+  }
+
   /** AI 智能优化评分细则（不扣阅卷次数） */
   async assistOptimizeRubric(
     userId: number,

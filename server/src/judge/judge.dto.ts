@@ -131,6 +131,33 @@ export class AssistCheckContentDto {
   @IsString() @Length(1, 8000) content!: string;
 }
 
+export class LayoutRectDto {
+  @Type(() => Number) @IsNumber() @Min(0) @Max(1) x!: number;
+  @Type(() => Number) @IsNumber() @Min(0) @Max(1) y!: number;
+  @Type(() => Number) @IsNumber() @Min(0) @Max(1) w!: number;
+  @Type(() => Number) @IsNumber() @Min(0) @Max(1) h!: number;
+}
+
+export class LayoutCandidateDto {
+  @Type(() => Number) @IsInt() @Min(1) @Max(50) id!: number;
+  @IsIn(['canvas', 'img']) tag!: 'canvas' | 'img';
+  @IsDefined() @IsObject() @ValidateNested() @Type(() => LayoutRectDto) rect!: LayoutRectDto;
+  @IsDefined() @IsObject() @ValidateNested() @Type(() => LayoutRectDto) visibleRect!: LayoutRectDto;
+  @IsBoolean() clipped!: boolean;
+  @IsOptional() @IsArray() @ArrayMaxSize(24) @Type(() => Number) @IsInt({ each: true }) overlaps?: number[];
+}
+
+export class AssistDetectLayoutDto {
+  /** 带编号框标注（Set-of-Mark）的整页可见截图 data URL */
+  @IsString() @Length(30, 8 * 1024 * 1024) image!: string;
+  @IsArray()
+  @ArrayMaxSize(24)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => LayoutCandidateDto)
+  candidates!: LayoutCandidateDto[];
+}
+
 export class RubricPointDto {
   @IsString() @Length(1, 32) id!: string;
   @IsString() @MaxLength(32) label!: string;

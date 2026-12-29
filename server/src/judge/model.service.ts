@@ -479,6 +479,102 @@ export function buildPrompt(
 }
 
 /** OpenAI 兼容的 Chat Completions 视觉模型；未配置 API Key 时退化为 mock */
+export interface LayoutRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PageLayoutCandidate {
+  id: number;
+  tag: 'canvas' | 'img';
+  rect: LayoutRect;
+  visibleRect: LayoutRect;
+  clipped: boolean;
+  overlaps?: number[];
+}
+
+export interface PageLayoutPlan {
+  mode: 'elements' | 'region';
+  ids: number[];
+  stitch: 'vertical' | 'horizontal' | 'overlay';
+  useVisibleCrop: boolean;
+  rect?: LayoutRect;
+  reason: string;
+}
+
+function normalizeLayoutRect(raw: unknown): LayoutRect | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const x = Number(r.x);
+  const y = Number(r.y);
+  const w = Number(r.w);
+  const h = Number(r.h);
+  if (![x, y, w, h].every(Number.isFinite)) return undefined;
+  const cx = Math.min(0.98, Math.max(0, x));
+  const cy = Math.min(0.98, Math.max(0, y));
+  const cw = Math.min(1 - cx, Math.max(0, w));
+  const ch = Math.min(1 - cy, Math.max(0, h));
+  if (cw < 0.04 || ch < 0.04) return undefined;
+  return {
+    x: Number(cx.toFixed(4)),
+    y: Number(cy.toFixed(4)),
+    w: Number(cw.toFixed(4)),
+    h: Number(ch.toFixed(4)),
+  };
+}
+
+/** 解析并校验模型返回的整页布局识别 JSON */
+export function parsePageLayoutResponse(rawText: string, candidates: PageLayoutCandidate[]): PageLayoutPlan {
+  const j = extractJson(rawText);
+  const validIds = new Set(candidates.map((c) => c.id));
+  const rawIds = Array.isArray(j.ids) ? j.ids : [];
+  const ids: number[] = [];
+  for (const v of rawIds) {
+    const n = Number(v);
+    if (Number.isInteger(n) && validIds.has(n) && !ids.includes(n)) ids.push(n);
+  }
+  const rawStitch = typeof j.stitch === 'string' ? j.stitch.trim().toLowerCase() : 'vertical';
+  const stitch: PageLayoutPlan['stitch'] =
+    rawStitch === 'horizontal' || rawStitch === 'overlay' ? rawStitch : 'vertical';
+  const useVisibleCrop = j.useVisibleCrop !== false;
+  const rect = normalizeLayoutRect(j.rect);
+  const reason = typeof j.reason === 'string' ? j.reason.trim().slice(0, 200) : '';
+  const wantRegion = j.mode === 'region';
+
+  if (!wantRegion && ids.length > 0) {
+    return {
+      mode: 'elements',
+      ids,
+      stitch: ids.length === 1 ? 'vertical' : stitch,
+      useVisibleCrop,
+      ...(rect ? { rect } : {}),
+      reason: reason || `已识别 ${ids.map((id) => `#${id}`).join('、')} 为答卷区域`,
+    };
+  }
+  if (rect) {
+    return {
+      mode: 'region',
+      ids: [],
+      stitch: 'vertical',
+      useVisibleCrop: true,
+      rect,
+      reason: reason || '已按页面可见区域框选答卷范围',
+    };
+  }
+  if (ids.length > 0) {
+    return {
+      mode: 'elements',
+      ids,
+      stitch: ids.length === 1 ? 'vertical' : stitch,
+      useVisibleCrop,
+      reason: reason || `已识别 ${ids.map((id) => `#${id}`).join('、')} 为答卷区域`,
+    };
+  }
+  throw new ModelOutputError('模型未能识别出有效的答卷区域，请重试或手动框选');
+}
+
 @Injectable()
 export class ModelService implements OnModuleInit {
   private readonly log = new Logger('Model');
@@ -857,6 +953,95 @@ export class ModelService implements OnModuleInit {
     ].join('\n');
     const r = await this.withRetry('识图输入', () => this.requestCompletion(ocrM, imageDataUrl, prompt));
     return { text: r.text.trim().slice(0, 8000) };
+  }
+
+  /** 整页布局识别（Set-of-Mark）：结合带编号框标注的整页截图与候选元素几何，判定答卷区域与拼接方式 */
+  async detectPageLayout(
+    imageDataUrl: string,
+    candidates: PageLayoutCandidate[],
+    profile = 'default',
+  ): Promise<PageLayoutPlan> {
+    const ocrM = this.modelFor(profile);
+    if (!this.isUsable(ocrM)) {
+      if (profile !== 'default') {
+        throw new ServiceUnavailableException(`识图模型 ${profile} 缺少 baseUrl / apiKey / name，请联系管理员`);
+      }
+      if (candidates.length > 0) {
+        const sorted = [...candidates].sort(
+          (a, b) => b.visibleRect.w * b.visibleRect.h - a.visibleRect.w * a.visibleRect.h,
+        );
+        return {
+          mode: 'elements',
+          ids: [sorted[0].id],
+          stitch: 'vertical',
+          useVisibleCrop: sorted[0].clipped,
+          reason: `mock 模式：默认选中面积最大的候选 #${sorted[0].id}`,
+        };
+      }
+      return {
+        mode: 'region',
+        ids: [],
+        stitch: 'vertical',
+        useVisibleCrop: true,
+        rect: { x: 0.1, y: 0.12, w: 0.72, h: 0.75 },
+        reason: 'mock 模式：默认选中页面中央区域',
+      };
+    }
+    if (this.profiles.isKnownTextOnly(profile)) {
+      throw new ServiceUnavailableException(`识图模型 ${profile} 仅支持文本，无法识别页面布局，请在管理后台配置支持视觉的识图模型`);
+    }
+
+    const fmtRect = (r: LayoutRect) =>
+      `x=${r.x.toFixed(3)},y=${r.y.toFixed(3)},w=${r.w.toFixed(3)},h=${r.h.toFixed(3)}`;
+    const candLines = candidates.length
+      ? candidates
+          .map(
+            (c) =>
+              `- #${c.id} <${c.tag}> 可见区(${fmtRect(c.visibleRect)}) 原始区(${fmtRect(c.rect)})` +
+              `${c.clipped ? ' [被容器或视口裁切]' : ''}` +
+              `${c.overlaps?.length ? ` [与 ${c.overlaps.map((id) => `#${id}`).join(',')} 重叠]` : ''}`,
+          )
+          .join('\n')
+      : '（页面未检测到明显的 canvas/img 候选，请直接返回 mode="region" 与答案区域的归一化矩形 rect）';
+
+    const prompt = [
+      '你是网页阅卷系统的页面布局分析助手。这张图是老师当前阅卷页面的整页可见截图，上面用彩色边框与编号（#1, #2, ...）标出了候选 <canvas>/<img> 元素的真实可见区域。',
+      '请判断哪些区域真正构成「学生手写/作答的答卷内容」，以及它们之间的组合关系。',
+      `【候选元素列表（归一化坐标 0~1）】\n${candLines}`,
+      [
+        '判断规则：',
+        '1. 只选包含学生答卷的区域，排除：打分板、工具栏、缩略图、统计图表、头像/Logo、空白装饰画布、遮挡弹窗。',
+        '2. 多个有效答卷元素时，按阅读顺序排列 ids，并准确判断 stitch：',
+        '   - "vertical"：上下排列（最常见，如跨页/上下两段答卷）',
+        '   - "horizontal"：左右并排（如双栏或左右两页答卷）',
+        '   - "overlay"：同位置重叠图层（如底图 canvas + 批注层 canvas 叠在一起，需要按可见区合成）',
+        '3. 如果元素被容器裁切（clipped=true），或元素内部只有当前可见部分才是老师肉眼看到的完整答卷，设 useVisibleCrop=true；若元素完整无裁切且希望保留原图全分辨率，设 useVisibleCrop=false。',
+        '4. 若候选框都不准确（例如无候选、或答卷只是整页大画布的一小块区域），设 mode="region" 并给出精确包裹学生答案区域的归一化矩形 rect（四边可略留 1%-2% 安全边距防止切字）。',
+        '5. 只输出一行合法 JSON，不要代码块或额外说明：',
+        '{"mode":"elements","ids":[1,2],"stitch":"vertical","useVisibleCrop":true,"reason":"简短说明选区与拼接理由"}',
+        '或 {"mode":"region","ids":[],"stitch":"vertical","useVisibleCrop":true,"rect":{"x":0.1,"y":0.15,"w":0.6,"h":0.7},"reason":"简短说明"}',
+      ].join('\n'),
+    ].join('\n\n');
+
+    let r: { text: string; response: TraceResponse };
+    try {
+      r = await this.withRetry('页面布局识别', () =>
+        this.requestCompletion(ocrM, imageDataUrl, prompt, ocrM.reasoningEffort || 'none'),
+      );
+    } catch (e) {
+      if (e instanceof ModelOutputError) {
+        throw new BadGatewayException('AI 页面布局识别失败，请重试或手动框选');
+      }
+      throw e;
+    }
+    try {
+      return parsePageLayoutResponse(r.text, candidates);
+    } catch (e) {
+      if (e instanceof ModelOutputError) {
+        throw new BadGatewayException(e.message);
+      }
+      throw new BadGatewayException('AI 返回的布局格式无法解析，请重试或手动框选');
+    }
   }
 
   /** AI 智能优化评分细则：整理为结构清晰、得分点明确且与满分一致的标准 */

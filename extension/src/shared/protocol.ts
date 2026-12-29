@@ -1,4 +1,4 @@
-import type { AdapterConfig } from './adapter-config';
+import type { AdapterConfig, PicStitch, ViewportRect } from './adapter-config';
 
 /** 发布版固定为线上地址；开发版默认本机，可在 popup 设置里修改 */
 export const DEFAULT_SERVER = __SERVER_URL__;
@@ -228,6 +228,24 @@ export interface Preset {
   ownerId: number | null;
 }
 
+export interface LayoutCandidatePayload {
+  id: number;
+  tag: 'canvas' | 'img';
+  rect: ViewportRect;
+  visibleRect: ViewportRect;
+  clipped: boolean;
+  overlaps?: number[];
+}
+
+export interface PageLayoutPlan {
+  mode: 'elements' | 'region';
+  ids: number[];
+  stitch: PicStitch;
+  useVisibleCrop: boolean;
+  rect?: ViewportRect;
+  reason: string;
+}
+
 /** 内容脚本 / popup -> background 的命令（background 只接受这些，其他一律拒绝） */
 export type BgRequest =
   | { cmd: 'auth.status' }
@@ -245,6 +263,7 @@ export type BgRequest =
   | { cmd: 'task.list' }
   | { cmd: 'task.upsert'; task: TaskInput }
   | { cmd: 'assist.ocr'; image: string }
+  | { cmd: 'assist.detectLayout'; image: string; candidates: LayoutCandidatePayload[] }
   | {
       cmd: 'assist.optimizeRubric';
       subject: string;
