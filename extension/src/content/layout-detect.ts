@@ -6,7 +6,7 @@
  */
 import type { PicConfig, PicStitch, ViewportRect } from '../shared/adapter-config';
 import { bg, type LayoutCandidatePayload, type PageLayoutPlan } from '../shared/protocol';
-import { captureAnswerPreview, captureTabWithoutPanel } from './capture';
+import { captureAnswerPreview, captureTabWithoutPanel, isCapturingTab } from './capture';
 import { isVisible, LAYOUT_OVERLAY_ID, PANEL_HOST_ID, uniqueSelector } from './dom';
 import {
   computeElementVisibleRect,
@@ -256,6 +256,7 @@ export function showLayoutOverlay(rects: ViewportRect[]) {
     inset: '0',
     zIndex: '2147483645',
     pointerEvents: 'none',
+    visibility: isCapturingTab() ? 'hidden' : '',
   });
   rects.forEach((r, idx) => {
     const box = document.createElement('div');

@@ -64,30 +64,40 @@ let panelHideCount = 0;
 let savedPanelVisibility = '';
 let savedOverlayVisibility = '';
 
-/** 截屏前临时隐藏扩展面板宿主与 AI 高亮覆盖层并在完成后恢复，避免浮窗/虚线框污染截图；支持并发引用计数 */
+/** 是否正在执行隐藏浮窗后的整页截屏（供 showLayoutOverlay 避免在截屏期间插入可见覆盖层） */
+export function isCapturingTab(): boolean {
+  return panelHideCount > 0;
+}
+
+/** 截屏前临时隐藏扩展面板宿主与 AI 高亮覆盖层并在完成后恢复，避免浮窗/虚线框污染截图；支持并发引用计数与节点重建 */
 export async function captureTabWithoutPanel(): Promise<HTMLImageElement> {
   const host = document.getElementById(PANEL_HOST_ID);
   const overlay = document.getElementById(LAYOUT_OVERLAY_ID);
-  const hasAny = Boolean(host || overlay);
-  if (hasAny) {
-    if (panelHideCount === 0) {
-      savedPanelVisibility = host ? host.style.visibility : '';
-      savedOverlayVisibility = overlay ? overlay.style.visibility : '';
-    }
-    panelHideCount++;
-    if (host) host.style.visibility = 'hidden';
-    if (overlay) overlay.style.visibility = 'hidden';
+  if (panelHideCount === 0) {
+    savedPanelVisibility = host ? host.style.visibility : '';
+    savedOverlayVisibility = overlay ? overlay.style.visibility : '';
+  }
+  panelHideCount++;
+  if (host) host.style.visibility = 'hidden';
+  if (overlay) overlay.style.visibility = 'hidden';
+  if (host || overlay) {
     await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  }
+  // 兜底：若 rAF 期间有新 overlay 被插入，确保其在截屏前处于隐藏状态
+  const curOverlay = document.getElementById(LAYOUT_OVERLAY_ID);
+  if (curOverlay && curOverlay.style.visibility !== 'hidden') {
+    curOverlay.style.visibility = 'hidden';
+    await new Promise<void>((r) => requestAnimationFrame(() => r()));
   }
   try {
     return await loadImage(await bg<string>({ cmd: 'tab.capture' }));
   } finally {
-    if (hasAny) {
-      panelHideCount = Math.max(0, panelHideCount - 1);
-      if (panelHideCount === 0) {
-        if (host) host.style.visibility = savedPanelVisibility;
-        if (overlay) overlay.style.visibility = savedOverlayVisibility;
-      }
+    panelHideCount = Math.max(0, panelHideCount - 1);
+    if (panelHideCount === 0) {
+      const curHost = document.getElementById(PANEL_HOST_ID);
+      if (curHost) curHost.style.visibility = savedPanelVisibility;
+      const latestOverlay = document.getElementById(LAYOUT_OVERLAY_ID);
+      if (latestOverlay) latestOverlay.style.visibility = savedOverlayVisibility;
     }
   }
 }
