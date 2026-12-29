@@ -212,6 +212,14 @@ export async function triggerAiLayoutDetect(opts: {
 export async function confirmLayoutProposal(stitchOverride?: PicStitch) {
   const pending = layoutProposal.value;
   if (!pending) return;
+  if (committing.value) {
+    setNotice('warn', '正在提交当前分数，请稍候再确认新的答卷区域');
+    return;
+  }
+  if (isAuto.value) stopAuto();
+  // 在任何 await 之前同步作废进行中的判题、旧结果页与旧切题预览，防止旧分数或旧裁剪框被提交
+  judgeGeneration++;
+
   const { proposal } = pending;
   const { picConfig } = buildProposalPicConfig(proposal.plan, proposal.candidates, stitchOverride);
 
@@ -226,6 +234,19 @@ export async function confirmLayoutProposal(stitchOverride?: PicStitch) {
     pending.onApplied?.();
     setNotice('ok', `已确认使用 AI 识别的答卷区域（${picConfig.type}${picConfig.multiple ? ` · ${picConfig.stitch === 'horizontal' ? '左右拼接' : picConfig.stitch === 'overlay' ? '重叠合成' : '上下拼接'}` : ''}）`);
     return;
+  }
+
+  const s = state.value;
+  const activeTask = s.view === 'ready' || s.view === 'result' || s.view === 'judging' || s.view === 'crop-preview' ? s.task : null;
+  if (s.view === 'result' || s.view === 'judging' || s.view === 'crop-preview') {
+    state.value = { view: 'ready', task: s.task };
+  }
+  const hadStaleTaskOpts = Boolean(activeTask && (taskImageOpts.value.crop || taskImageOpts.value.stitch));
+  if (hadStaleTaskOpts) {
+    const cleaned = { ...taskImageOpts.value };
+    delete cleaned.crop;
+    delete cleaned.stitch;
+    taskImageOpts.value = cleaned;
   }
 
   const cur = preset.value;
@@ -245,14 +266,8 @@ export async function confirmLayoutProposal(stitchOverride?: PicStitch) {
     } catch { /* non-blocking: session config already updated */ }
   }
 
-  // 清除当前任务与旧布局绑定的切题框与拼接覆盖（保留独立的 boxIndex），并使旧评分结果失效
-  const s = state.value;
-  const activeTask = s.view === 'ready' || s.view === 'result' || s.view === 'crop-preview' ? s.task : null;
-  if (activeTask && (taskImageOpts.value.crop || taskImageOpts.value.stitch)) {
+  if (activeTask && hadStaleTaskOpts) {
     await updateTaskImageOpts(activeTask, { crop: undefined, stitch: undefined });
-  }
-  if (s.view === 'result') {
-    state.value = { view: 'ready', task: s.task };
   }
 
   pending.onApplied?.();

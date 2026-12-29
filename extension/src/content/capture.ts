@@ -319,8 +319,9 @@ function resolveEffectiveStitch(cfg: PicConfig, opts?: Pick<TaskImageOptions, 's
   return cfg.stitch === 'horizontal' ? 'horizontal' : 'vertical';
 }
 
-/** 计算多个同位叠加元素的真实可见区并集（用于 overlay 模式直接截所见合成图） */
+/** 计算多个同位叠加元素的真实可见区并集（用于 overlay 模式直接截所见合成图）；命中元素但均不在可见区时返回 null */
 function overlayUnionRect(els: HTMLElement[], fallback?: ViewportRect): ViewportRect | null {
+  if (!els.length) return fallback ?? null;
   const vw = Math.max(1, window.innerWidth);
   const vh = Math.max(1, window.innerHeight);
   const rects: ViewportRect[] = [];
@@ -328,7 +329,7 @@ function overlayUnionRect(els: HTMLElement[], fallback?: ViewportRect): Viewport
     const { visiblePixelRect } = computeElementVisibleRect(el);
     if (visiblePixelRect) rects.push(normalizePixelRect(visiblePixelRect, vw, vh));
   }
-  return unionViewportRects(rects) ?? fallback ?? null;
+  return unionViewportRects(rects);
 }
 
 export async function captureAnswer(cfg: PicConfig, opts?: TaskImageOptions): Promise<string> {
@@ -338,7 +339,8 @@ export async function captureAnswer(cfg: PicConfig, opts?: TaskImageOptions): Pr
   const els = await waitForPics(cfg, 3000);
   if (cfg.stitch === 'overlay') {
     const union = overlayUnionRect(els, cfg.rect);
-    if (union) return compose([await fromViewportRect(union)], opts);
+    if (!union) throw new CaptureError('答卷元素当前不在可见区域内，请滚动至可见位置或重新识别答卷区域');
+    return compose([await fromViewportRect(union)], opts);
   }
   const parts: string[] = [];
   for (const el of els) parts.push(await readOne(el, cfg.type, cfg.useVisibleCrop));
@@ -358,10 +360,9 @@ export async function captureAnswerPreview(
   const els = await waitForPics(cfg, 3000);
   if (cfg.stitch === 'overlay') {
     const union = overlayUnionRect(els, cfg.rect);
-    if (union) {
-      const dataUrl = await compose([await fromViewportRect(union)], { stitch });
-      return { dataUrl, count: els.length };
-    }
+    if (!union) throw new CaptureError('答卷元素当前不在可见区域内，请滚动至可见位置或重新识别答卷区域');
+    const dataUrl = await compose([await fromViewportRect(union)], { stitch });
+    return { dataUrl, count: els.length };
   }
   const parts: string[] = [];
   for (const el of els) parts.push(await readOne(el, cfg.type, cfg.useVisibleCrop));

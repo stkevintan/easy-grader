@@ -29,12 +29,14 @@ export function LayoutConfirmCard({ pending }: Props) {
   const [previewErr, setPreviewErr] = useState<string | null>(null);
   const genRef = useRef(0);
 
-  // 新提案到来时重置本地预览状态
+  // 新提案到来或组件卸载时作废旧的异步预览请求并重置本地状态
   useEffect(() => {
+    genRef.current++;
     setStitch(proposal.picConfig.stitch ?? 'vertical');
     setPreviewUrl(proposal.previewDataUrl);
     setPreviewErr(null);
     setRefreshing(false);
+    return () => { genRef.current++; };
   }, [proposal]);
 
   // 在原网页上同步高亮识别区域，卸载或取消时自动清除
