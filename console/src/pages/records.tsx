@@ -275,6 +275,7 @@ function RecordsList() {
 
   const [page, setPage] = useState(1);
   const [q, setQ] = useState('');
+  const [searchKey, setSearchKey] = useState(0);
   const [orgId, setOrgId] = useState('');
   const [userId, setUserId] = useState(initialUserId);
   const [taskId, setTaskId] = useState(initialTaskId);
@@ -284,6 +285,11 @@ function RecordsList() {
   const [autoSubmitted, setAutoSubmitted] = useState('');
   const [sorts, setSorts] = useState<SortSpec[]>(DEFAULT_SORTS);
   const [previewRecord, setPreviewRecord] = useState<RecordItem | null>(null);
+
+  const onSearch = useCallback((v: string) => {
+    setQ(v);
+    setPage(1);
+  }, []);
 
   const sortFields = Object.keys(ALL_SORT_LABELS).filter((f) => isAdmin || f !== 'username');
 
@@ -380,6 +386,7 @@ function RecordsList() {
   const resetAllFilters = () => {
     setPage(1);
     setQ('');
+    setSearchKey((k) => k + 1);
     setUserId('');
     setOrgId('');
     setTaskId('');
@@ -461,7 +468,8 @@ function RecordsList() {
         toolbar={
           <>
             <SearchBox
-              onChange={(v) => { setPage(1); setQ(v); }}
+              key={searchKey}
+              onChange={onSearch}
               placeholder={isAdmin ? '搜用户 / 考试 / 题号 / 平台' : '搜考试 / 题号 / 平台'}
             />
             {isAdmin && (

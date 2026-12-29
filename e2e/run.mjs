@@ -182,11 +182,12 @@ async function main() {
     await admin.click('form button[type=submit]');
     await admin.locator('a[href="#/admin"]').click();
     await admin.locator('main', { hasText: '用户数' }).waitFor();
+    await admin.click('a[href="#/admin/users"]');
     await admin.click('a[href="#/admin/orgs"]');
     await admin.locator('tbody tr', { hasText: org.name }).locator('button', { hasText: '成员' }).click();
     await admin.locator('#dialog-form', { hasText: 'e2e_teacher' }).waitFor();
     await admin.click('#dialog-form button:has-text("关闭")');
-    await admin.click('a[href="#/admin/records"]');
+    await admin.click('a[href="#/records"]');
     await admin.waitForSelector('table tbody tr');
     assert.equal(await admin.locator('table tbody tr').count(), 2);
     await admin.click('a[href="#/admin/codes"]');
@@ -200,6 +201,7 @@ async function main() {
     console.log('  控制台系统管理通过，生成兑换码：', codes[0]);
 
     step('控制台：功能开关新增、修改、删除覆盖，留下修改记录');
+    await admin.click('a[href="#/admin/model"]');
     await admin.click('a[href="#/admin/flags"]');
     const conf = admin.locator('[data-flag=auto_min_confidence]');
     await conf.locator('button', { hasText: '新增覆盖' }).click();

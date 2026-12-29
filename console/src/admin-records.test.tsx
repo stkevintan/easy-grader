@@ -148,4 +148,56 @@ describe('RecordsPage 统一评分记录（原图预览、筛选、多重排序�
       expect(last).toContain('sort=examTitle%3Aasc%2CquestionNo%3Adesc');
     });
   });
+
+  it('翻到第 2 页后不会因 SearchBox 防抖弹回第 1 页，且清空筛选可彻底清空搜索词', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/orgs')) return json(200, []);
+      if (url.startsWith('/api/records/filters')) {
+        return json(200, {
+          examTitles: ['期中语文'],
+          questionNos: ['2'],
+          users: [{ id: 2, username: 'teacher1' }],
+        });
+      }
+      if (url.endsWith('/image')) {
+        return new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url.startsWith('/api/records?')) {
+        return json(200, { items: [sampleRecord()], total: 45 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderPage('admin');
+    await screen.findByAltText('记录 #101 原始图片');
+
+    // 1) 翻到第 2 页并等待超过 300ms 防抖时间，仍停留在 page=2
+    await userEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => {
+      const recordCalls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith('/api/records?'));
+      expect(recordCalls[recordCalls.length - 1]).toContain('page=2');
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    {
+      const recordCalls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith('/api/records?'));
+      expect(recordCalls[recordCalls.length - 1]).toContain('page=2');
+    }
+
+    // 2) 输入搜索词 -> 点击「清空筛选」-> 等待超过 300ms，输入框为空且最后一次请求不含 q=
+    const input = screen.getByPlaceholderText(/搜用户/);
+    await userEvent.type(input, '期中');
+    await waitFor(() => {
+      const recordCalls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith('/api/records?'));
+      expect(recordCalls[recordCalls.length - 1]).toContain('q=%E6%9C%9F%E4%B8%AD');
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: '清空筛选' }));
+    await new Promise((r) => setTimeout(r, 400));
+    expect((screen.getByPlaceholderText(/搜用户/) as HTMLInputElement).value).toBe('');
+    const finalCalls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith('/api/records?'));
+    expect(finalCalls[finalCalls.length - 1]).not.toContain('q=');
+  });
 });

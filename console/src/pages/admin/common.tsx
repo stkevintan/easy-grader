@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../../api/client';
 import { Empty, ErrorText, Input, Pager, cn } from '../../ui';
 
@@ -134,10 +134,17 @@ export function Table<T>({
 /** 搜索框：输入停顿 300ms 后才更新 */
 export function SearchBox({ placeholder, onChange }: { placeholder: string; onChange: (q: string) => void }) {
   const [v, setV] = useState('');
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const mounted = useRef(false);
   useEffect(() => {
-    const t = setTimeout(() => onChange(v.trim()), 300);
+    if (!mounted.current) {
+      mounted.current = true;
+      return;
+    }
+    const t = setTimeout(() => onChangeRef.current(v.trim()), 300);
     return () => clearTimeout(t);
-  }, [v, onChange]);
+  }, [v]);
   return (
     <div className="w-64">
       <Input type="search" placeholder={placeholder} aria-label={placeholder} value={v} onChange={(e) => setV(e.target.value)} />
