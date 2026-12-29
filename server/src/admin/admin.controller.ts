@@ -1,7 +1,9 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Inject, NotFoundException, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, Inject, NotFoundException, Param, ParseIntPipe, Patch, Post, Put, Query, StreamableFile } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { Type } from 'class-transformer';
 import { IsBoolean, IsDateString, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Length, Max, MaxLength, Min, ValidateIf } from 'class-validator';
+import { createReadStream } from 'node:fs';
 import { DataSource, In, Repository } from 'typeorm';
 import type { AdapterConfig } from '../adapters/adapter-config';
 import { APP_CONFIG, type AppConfig } from '../config';
@@ -13,6 +15,7 @@ import { InviteService } from '../invite.service';
 import { AdminOnly, AuthUser, CurrentUser } from '../common/auth.guard';
 import { hashPassword } from '../common/password';
 import { CreditLedger, GradingTask, JudgeRecord, Org, RedeemCode, User } from '../entities';
+import { TraceService } from '../trace/trace.service';
 
 class PageQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
@@ -21,6 +24,89 @@ class PageQuery {
   @IsOptional() @Type(() => Number) @IsInt() userId?: number;
   /** 按组织筛选 */
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) orgId?: number;
+}
+
+class RecordsQuery extends PageQuery {
+  @IsOptional() @IsString() @MaxLength(200) examTitle?: string;
+  @IsOptional() @IsString() @MaxLength(100) questionNo?: string;
+  @IsOptional() @IsIn(['done', 'failed']) status?: 'done' | 'failed';
+  @IsOptional() @IsIn(['true', 'false']) autoSubmitted?: 'true' | 'false';
+  /** 多重排序，格式如 examTitle:asc,questionNo:asc,createdAt:desc（最多 5 级） */
+  @IsOptional() @IsString() @MaxLength(300) sort?: string;
+}
+
+class RecordFiltersQuery {
+  @IsOptional() @Type(() => Number) @IsInt() userId?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) orgId?: number;
+  @IsOptional() @IsString() @MaxLength(200) examTitle?: string;
+}
+
+type SortDir = 'ASC' | 'DESC';
+type RecordSortField =
+  | 'id'
+  | 'createdAt'
+  | 'username'
+  | 'examTitle'
+  | 'questionNo'
+  | 'status'
+  | 'aiScore'
+  | 'finalScore'
+  | 'scoreDiff'
+  | 'confidence'
+  | 'autoSubmitted'
+  | 'latencyMs';
+
+const RECORD_SORT_COLUMNS: Record<RecordSortField, string> = {
+  id: 'r.id',
+  createdAt: 'r.createdAt',
+  username: 'u.username',
+  examTitle: 't.examTitle',
+  questionNo: 't.questionNo',
+  status: 'r.status',
+  aiScore: 'r.aiScore',
+  finalScore: 'r.finalScore',
+  scoreDiff: 'scoreDiff',
+  confidence: 'r.confidence',
+  autoSubmitted: 'r.autoSubmitted',
+  latencyMs: 'r.latencyMs',
+};
+
+function parseRecordSorts(raw?: string): { field: RecordSortField; dir: SortDir }[] {
+  if (!raw?.trim()) return [];
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 5) throw new BadRequestException('最多支持 5 级排序');
+  const seen = new Set<RecordSortField>();
+  const out: { field: RecordSortField; dir: SortDir }[] = [];
+  for (const part of parts) {
+    const [rawField, rawDir] = part.split(':').map((s) => s.trim());
+    if (!rawField || !(rawField in RECORD_SORT_COLUMNS)) {
+      throw new BadRequestException(`不支持的排序字段：${rawField || part}`);
+    }
+    const dirUpper = (rawDir || 'desc').toUpperCase();
+    if (dirUpper !== 'ASC' && dirUpper !== 'DESC') {
+      throw new BadRequestException(`不支持的排序方向：${rawDir}`);
+    }
+    const field = rawField as RecordSortField;
+    if (seen.has(field)) continue;
+    seen.add(field);
+    out.push({ field, dir: dirUpper });
+  }
+  return out;
+}
+
+/** 题号自然排序（数字前缀按数值，非数字按文本） */
+function compareQuestionNo(a: string, b: string): number {
+  const na = /^(\d+)/.exec(a);
+  const nb = /^(\d+)/.exec(b);
+  if (na && nb) {
+    const diff = Number(na[1]) - Number(nb[1]);
+    if (diff !== 0) return diff;
+  } else if (na) {
+    return -1;
+  } else if (nb) {
+    return 1;
+  }
+  return a.localeCompare(b, 'zh-CN', { numeric: true });
 }
 
 class StatsQuery {
@@ -127,6 +213,7 @@ export class AdminController {
     private readonly invites: InviteService,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     private readonly modelProfiles: ModelProfilesService,
+    private readonly trace: TraceService,
   ) {}
 
   /** orgId 给出时只统计该组织成员 */
@@ -386,9 +473,40 @@ export class AdminController {
 
   // ---------- 评分记录 ----------
 
+  @Get('records/filters')
+  async recordFilters(@Query() q: RecordFiltersQuery) {
+    const base = () => {
+      const qb = this.records
+        .createQueryBuilder('r')
+        .leftJoin(User, 'u', 'u.id = r.userId')
+        .leftJoin(GradingTask, 't', 't.id = r.taskId');
+      if (q.userId) qb.andWhere('r.userId = :uid', { uid: q.userId });
+      if (q.orgId) qb.andWhere('u.orgId = :orgId', { orgId: q.orgId });
+      return qb;
+    };
+
+    const examRows = await base()
+      .select('DISTINCT t.examTitle', 'examTitle')
+      .andWhere("t.examTitle IS NOT NULL AND t.examTitle != ''")
+      .orderBy('t.examTitle', 'ASC')
+      .getRawMany<{ examTitle: string }>();
+
+    const qQb = base()
+      .select('DISTINCT t.questionNo', 'questionNo')
+      .andWhere("t.questionNo IS NOT NULL AND t.questionNo != ''");
+    if (q.examTitle) qQb.andWhere('t.examTitle = :examTitle', { examTitle: q.examTitle });
+    const qRows = await qQb.getRawMany<{ questionNo: string }>();
+
+    return {
+      examTitles: examRows.map((r) => r.examTitle),
+      questionNos: qRows.map((r) => r.questionNo).sort(compareQuestionNo),
+    };
+  }
+
   @Get('records')
-  async listRecords(@Query() q: PageQuery) {
+  async listRecords(@Query() q: RecordsQuery) {
     const { page, pageSize, skip, take } = paging(q);
+    const sorts = parseRecordSorts(q.sort);
     const qb = this.records
       .createQueryBuilder('r')
       .leftJoin(User, 'u', 'u.id = r.userId')
@@ -406,21 +524,77 @@ export class AdminController {
         'r.aiScore AS aiScore',
         'r.finalScore AS finalScore',
         'r.confidence AS confidence',
+        'r.autoSubmitted AS autoSubmitted',
         'r.model AS model',
         'r.modelProfile AS modelProfile',
         'r.latencyMs AS latencyMs',
         'r.error AS error',
         'r.createdAt AS createdAt',
+        'r.imageSha256 AS imageSha256',
       ])
-      .orderBy('r.id', 'DESC')
       .offset(skip)
       .limit(take);
+
+    if (sorts.some((s) => s.field === 'questionNo')) {
+      qb.addSelect("CASE WHEN t.questionNo GLOB '[0-9]*' THEN CAST(t.questionNo AS INTEGER) ELSE 999999 END", 'questionNoNum');
+    }
+    if (sorts.some((s) => s.field === 'scoreDiff')) {
+      qb.addSelect('CASE WHEN r.finalScore IS NULL OR r.aiScore IS NULL THEN NULL ELSE ABS(r.finalScore - r.aiScore) END', 'scoreDiff');
+    }
+
     if (q.userId) qb.andWhere('r.userId = :uid', { uid: q.userId });
     if (q.orgId) qb.andWhere('u.orgId = :orgId', { orgId: q.orgId });
-    if (q.q) qb.andWhere('(u.username LIKE :q OR t.examTitle LIKE :q OR t.platformHost LIKE :q)', { q: `%${q.q}%` });
-    const items = await qb.getRawMany();
+    if (q.examTitle) qb.andWhere('t.examTitle = :examTitle', { examTitle: q.examTitle });
+    if (q.questionNo) qb.andWhere('t.questionNo = :questionNo', { questionNo: q.questionNo });
+    if (q.status) qb.andWhere('r.status = :status', { status: q.status });
+    if (q.autoSubmitted === 'true') qb.andWhere('r.autoSubmitted = 1');
+    if (q.autoSubmitted === 'false') qb.andWhere('r.autoSubmitted = 0');
+    if (q.q) qb.andWhere('(u.username LIKE :q OR t.examTitle LIKE :q OR t.questionNo LIKE :q OR t.platformHost LIKE :q)', { q: `%${q.q}%` });
+
+    if (sorts.length === 0) {
+      qb.orderBy('r.id', 'DESC');
+    } else {
+      for (const s of sorts) {
+        if (s.field === 'questionNo') {
+          qb.addOrderBy('questionNoNum', s.dir);
+          qb.addOrderBy('t.questionNo', s.dir);
+        } else {
+          qb.addOrderBy(RECORD_SORT_COLUMNS[s.field], s.dir);
+        }
+      }
+      if (!sorts.some((s) => s.field === 'id')) {
+        qb.addOrderBy('r.id', 'DESC');
+      }
+    }
+
+    const rawItems = await qb.getRawMany();
     const total = await qb.getCount();
+    const items = await Promise.all(
+      rawItems.map(async (row) => {
+        const { imageSha256, questionNoNum: _qNum, scoreDiff: _sd, ...rest } = row;
+        const img = typeof imageSha256 === 'string' ? await this.trace.findImage(Number(row.id), imageSha256) : null;
+        return {
+          ...rest,
+          autoSubmitted: Boolean(row.autoSubmitted),
+          hasImage: img !== null,
+        };
+      }),
+    );
     return { items, total, page, pageSize };
+  }
+
+  @SkipThrottle()
+  @Get('records/:id/image')
+  @Header('Cache-Control', 'private, max-age=3600')
+  async recordImage(@Param('id', ParseIntPipe) id: number) {
+    const rec = await this.records.findOne({ where: { id }, select: ['id', 'imageSha256'] });
+    if (!rec) throw new NotFoundException('评分记录不存在');
+    const img = await this.trace.findImage(rec.id, rec.imageSha256);
+    if (!img) throw new NotFoundException('该记录未保存原始图片');
+    return new StreamableFile(createReadStream(img.path), {
+      type: img.mime,
+      disposition: `inline; filename="record-${rec.id}.${img.mime.split('/')[1] || 'jpg'}"`,
+    });
   }
 
   // ---------- 适配预设 ----------

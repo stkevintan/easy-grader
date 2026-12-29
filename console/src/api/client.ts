@@ -47,6 +47,22 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   return data as T;
 }
 
+export async function apiBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+  const token = session.token();
+  const res = await fetch(path, {
+    method: 'GET',
+    headers: token ? { authorization: `Bearer ${token}` } : undefined,
+    signal,
+  });
+  if (res.status === 401 && token && session.token() === token) {
+    session.clear();
+    queryClient.clear();
+    if (!location.hash.startsWith('#/login')) location.hash = '#/login';
+  }
+  if (!res.ok) throw new ApiError(res.status, `加载图片失败（${res.status}）`);
+  return res.blob();
+}
+
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });

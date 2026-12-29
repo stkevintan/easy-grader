@@ -212,11 +212,18 @@ export interface AdminRecord {
   aiScore: number | null;
   finalScore: number | null;
   confidence: number | null;
+  autoSubmitted: boolean;
+  hasImage: boolean;
   model: string | null;
   modelProfile: string | null;
   latencyMs: number;
   error: string;
   createdAt: string;
+}
+
+export interface AdminRecordFilters {
+  examTitles: string[];
+  questionNos: string[];
 }
 
 export interface AdminPreset {
