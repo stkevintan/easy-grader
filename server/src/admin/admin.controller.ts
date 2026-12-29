@@ -537,6 +537,10 @@ export class AdminController {
 
     if (sorts.some((s) => s.field === 'questionNo')) {
       qb.addSelect("CASE WHEN t.questionNo GLOB '[0-9]*' THEN CAST(t.questionNo AS INTEGER) ELSE 999999 END", 'questionNoNum');
+      qb.addSelect(
+        "CASE WHEN instr(t.questionNo, '.') > 0 AND substr(t.questionNo, instr(t.questionNo, '.') + 1) GLOB '[0-9]*' THEN CAST(substr(t.questionNo, instr(t.questionNo, '.') + 1) AS INTEGER) ELSE -1 END",
+        'questionNoSubNum',
+      );
     }
     if (sorts.some((s) => s.field === 'scoreDiff')) {
       qb.addSelect('CASE WHEN r.finalScore IS NULL OR r.aiScore IS NULL THEN NULL ELSE ABS(r.finalScore - r.aiScore) END', 'scoreDiff');
@@ -557,6 +561,7 @@ export class AdminController {
       for (const s of sorts) {
         if (s.field === 'questionNo') {
           qb.addOrderBy('questionNoNum', s.dir);
+          qb.addOrderBy('questionNoSubNum', s.dir);
           qb.addOrderBy('t.questionNo', s.dir);
         } else {
           qb.addOrderBy(RECORD_SORT_COLUMNS[s.field], s.dir);
@@ -571,7 +576,7 @@ export class AdminController {
     const total = await qb.getCount();
     const items = await Promise.all(
       rawItems.map(async (row) => {
-        const { imageSha256, questionNoNum: _qNum, scoreDiff: _sd, ...rest } = row;
+        const { imageSha256, questionNoNum: _qNum, questionNoSubNum: _qSubNum, scoreDiff: _sd, ...rest } = row;
         const img = typeof imageSha256 === 'string' ? await this.trace.findImage(Number(row.id), imageSha256) : null;
         return {
           ...rest,
@@ -585,7 +590,7 @@ export class AdminController {
 
   @SkipThrottle()
   @Get('records/:id/image')
-  @Header('Cache-Control', 'private, max-age=3600')
+  @Header('Cache-Control', 'no-store')
   async recordImage(@Param('id', ParseIntPipe) id: number) {
     const rec = await this.records.findOne({ where: { id }, select: ['id', 'imageSha256'] });
     if (!rec) throw new NotFoundException('评分记录不存在');

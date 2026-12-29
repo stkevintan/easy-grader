@@ -185,12 +185,13 @@ describe('Admin records: original image, filters, and multi-column sort', () => 
     expect(byId.get(recWithoutImageId).hasImage).toBe(false);
     expect(byId.get(recWithoutImageId).autoSubmitted).toBe(false);
 
-    // 管理员可以下载原图，且字节完全一致
+    // 管理员可以下载原图，且字节完全一致、禁止浏览器跨会话缓存
     const imgRes = await request(app.getHttpServer())
       .get(`/api/admin/records/${recWithImageId}/image`)
       .set('authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(imgRes.headers['content-type']).toContain('image/png');
+    expect(imgRes.headers['cache-control']).toBe('no-store');
     expect(Buffer.compare(imgRes.body, PNG_BYTES)).toBe(0);
 
     // 无原图记录返回 404
