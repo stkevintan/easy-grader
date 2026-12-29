@@ -212,6 +212,24 @@ export async function triggerAiLayoutDetect(opts: {
 export async function confirmLayoutProposal(stitchOverride?: PicStitch) {
   const pending = layoutProposal.value;
   if (!pending) return;
+
+  // 若是适配向导发起的提案但用户已离开向导或切换了草稿，直接丢弃，不影响当前视图与进行中的判题
+  if (pending.target === 'adapt') {
+    const curState = state.value;
+    if (curState.view !== 'adapt' || curState.draft !== pending.draft) {
+      dismissLayoutProposal();
+      setNotice('info', '已离开适配向导，旧的布局提案已自动取消');
+      return;
+    }
+    const { picConfig } = buildProposalPicConfig(pending.proposal.plan, pending.proposal.candidates, stitchOverride);
+    layoutProposal.value = null;
+    clearLayoutOverlay();
+    pending.draft.pics = picConfig;
+    pending.onApplied?.();
+    setNotice('ok', `已确认使用 AI 识别的答卷区域（${picConfig.type}${picConfig.multiple ? ` · ${picConfig.stitch === 'horizontal' ? '左右拼接' : picConfig.stitch === 'overlay' ? '重叠合成' : '上下拼接'}` : ''}）`);
+    return;
+  }
+
   if (committing.value) {
     setNotice('warn', '正在提交当前分数，请稍候再确认新的答卷区域');
     return;
@@ -229,25 +247,35 @@ export async function confirmLayoutProposal(stitchOverride?: PicStitch) {
   lastImage.value = '';
   autoAttempted.value = '';
 
-  if (pending.target === 'adapt' && pending.draft) {
-    pending.draft.pics = picConfig;
-    pending.onApplied?.();
-    setNotice('ok', `已确认使用 AI 识别的答卷区域（${picConfig.type}${picConfig.multiple ? ` · ${picConfig.stitch === 'horizontal' ? '左右拼接' : picConfig.stitch === 'overlay' ? '重叠合成' : '上下拼接'}` : ''}）`);
-    return;
-  }
-
   const s = state.value;
   const activeTask = s.view === 'ready' || s.view === 'result' || s.view === 'judging' || s.view === 'crop-preview' ? s.task : null;
   if (s.view === 'result' || s.view === 'judging' || s.view === 'crop-preview') {
     state.value = { view: 'ready', task: s.task };
   }
   const hadStaleTaskOpts = Boolean(activeTask && (taskImageOpts.value.crop || taskImageOpts.value.stitch));
+  let cleanedOptsSnapshot: TaskImageOptions | null = null;
   if (hadStaleTaskOpts) {
-    const cleaned = { ...taskImageOpts.value };
-    delete cleaned.crop;
-    delete cleaned.stitch;
-    taskImageOpts.value = cleaned;
+    cleanedOptsSnapshot = { ...taskImageOpts.value };
+    delete cleanedOptsSnapshot.crop;
+    delete cleanedOptsSnapshot.stitch;
+    taskImageOpts.value = cleanedOptsSnapshot;
   }
+
+  // 在等待 preset 保存前同步发起清理后的任务选项快照持久化，避免保存返回后覆盖用户新设置或清空新指纹
+  const persistCleanedOpts = activeTask && cleanedOptsSnapshot
+    ? (async () => {
+        const key = taskAutoEnterKey(location.host, activeTask);
+        const map = { ...(settings.value?.taskImageOpts ?? {}) };
+        if (Object.keys(cleanedOptsSnapshot).length > 0) map[key] = cleanedOptsSnapshot;
+        else delete map[key];
+        try {
+          settings.value = await bg<import('../../shared/protocol').Settings>({
+            cmd: 'settings.set',
+            settings: { taskImageOpts: map },
+          });
+        } catch { /* non-blocking */ }
+      })()
+    : null;
 
   const cur = preset.value;
   if (cur) {
@@ -266,9 +294,7 @@ export async function confirmLayoutProposal(stitchOverride?: PicStitch) {
     } catch { /* non-blocking: session config already updated */ }
   }
 
-  if (activeTask && hadStaleTaskOpts) {
-    await updateTaskImageOpts(activeTask, { crop: undefined, stitch: undefined });
-  }
+  if (persistCleanedOpts) await persistCleanedOpts;
 
   pending.onApplied?.();
   setNotice('ok', '已确认更新答卷区域，请按新区域重新判题');

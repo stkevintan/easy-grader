@@ -191,7 +191,7 @@ export function fingerprintParts(cfg: AdapterConfig): string[] {
   } catch {
     return [];
   }
-  return els
+  const parts = els
     .map((el) => {
       if (cfg.pics.type === 'background') return backgroundUrl(el) ?? '';
       const img = el instanceof HTMLImageElement ? el : el.querySelector('img');
@@ -219,6 +219,12 @@ export function fingerprintParts(cfg: AdapterConfig): string[] {
       const r = el.getBoundingClientRect();
       return `${Math.round(r.width)}x${Math.round(r.height)}:${readText(el).slice(0, 200)}`;
     });
+  // overlay 叠加模式下，透明空白批注层可能始终为 blank#loading；只要已有非空白有效底图，即忽略空白覆盖层
+  if (cfg.pics.stitch === 'overlay' && parts.length > 1) {
+    const nonBlank = parts.filter((p) => !p.endsWith('blank#loading'));
+    if (nonBlank.length > 0) return nonBlank;
+  }
+  return parts;
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100));

@@ -115,11 +115,13 @@ export function computeElementVisibleRect(el: Element): {
     const clipsY = cs.overflowY === 'hidden' || cs.overflowY === 'clip' || cs.overflowY === 'scroll' || cs.overflowY === 'auto';
     if (clipsX || clipsY) {
       const pr = parent.getBoundingClientRect();
+      const scaleX = parent.offsetWidth > 0 ? pr.width / parent.offsetWidth : 1;
+      const scaleY = parent.offsetHeight > 0 ? pr.height / parent.offsetHeight : 1;
       const useInner = parent.clientWidth > 0 && parent.clientHeight > 0;
-      const innerLeft = useInner ? pr.left + parent.clientLeft : pr.left;
-      const innerTop = useInner ? pr.top + parent.clientTop : pr.top;
-      const innerRight = useInner ? innerLeft + parent.clientWidth : pr.right;
-      const innerBottom = useInner ? innerTop + parent.clientHeight : pr.bottom;
+      const innerLeft = useInner ? Math.min(pr.right, pr.left + parent.clientLeft * scaleX) : pr.left;
+      const innerTop = useInner ? Math.min(pr.bottom, pr.top + parent.clientTop * scaleY) : pr.top;
+      const innerRight = useInner ? Math.min(pr.right, innerLeft + parent.clientWidth * scaleX) : pr.right;
+      const innerBottom = useInner ? Math.min(pr.bottom, innerTop + parent.clientHeight * scaleY) : pr.bottom;
       const box: PixelRect = {
         left: clipsX ? innerLeft : -Infinity,
         right: clipsX ? innerRight : Infinity,
