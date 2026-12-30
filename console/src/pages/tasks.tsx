@@ -95,7 +95,16 @@ function TaskCard({ task, focused = false }: { task: TaskInfo; focused?: boolean
           <div className="mt-1 text-xs text-slate-500">已评 {task.judged} 份，已确认 {task.confirmed} 份</div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link className="text-sm text-brand" to={`/records?taskId=${task.taskId}`}>记录</Link>
+          <Link
+            className="text-sm text-brand"
+            to={`/records?${new URLSearchParams({
+              taskId: String(task.taskId),
+              ...(task.exam.exam ? { examTitle: task.exam.exam } : {}),
+              ...(task.exam.q_index ? { questionNo: task.exam.q_index } : {}),
+            }).toString()}`}
+          >
+            记录
+          </Link>
           <Button onClick={() => togglePanel('rubric')}>{panel === 'rubric' ? '收起要点' : '得分要点'}</Button>
           <Button onClick={() => togglePanel('analytics')}>{panel === 'analytics' ? '收起考情' : '考情分析'}</Button>
           <Button onClick={() => togglePanel('edit')}>{panel === 'edit' ? '收起' : '编辑'}</Button>
