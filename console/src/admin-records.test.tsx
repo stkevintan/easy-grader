@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RecordsPage } from './pages/records';
+import { RecordDetailPage, RecordsPage } from './pages/records';
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
@@ -36,12 +36,16 @@ const sampleRecord = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-function renderPage(role: 'admin' | 'user' = 'admin') {
+function renderPage(role: 'admin' | 'user' = 'admin', initialEntry = '/records') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(['me'], { id: role === 'admin' ? 1 : 2, username: role === 'admin' ? 'admin' : 'teacher1', role, credits: 10, createdAt: '' });
-  const router = createMemoryRouter([{ path: '/records', element: <RecordsPage /> }], {
-    initialEntries: ['/records'],
-  });
+  const router = createMemoryRouter(
+    [
+      { path: '/records', element: <RecordsPage /> },
+      { path: '/records/:gradingId', element: <RecordDetailPage /> },
+    ],
+    { initialEntries: [initialEntry] },
+  );
   render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
@@ -199,5 +203,73 @@ describe('RecordsPage 统一评分记录（原图预览、筛选、多重排序�
     expect((screen.getByPlaceholderText(/搜用户/) as HTMLInputElement).value).toBe('');
     const finalCalls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith('/api/records?'));
     expect(finalCalls[finalCalls.length - 1]).not.toContain('q=');
+  });
+
+  it('从任务跳转带 taskId 时回显考试与题号筛选框，切换考试后自动解除 taskId 锁定', async () => {
+    renderPage('user', '/records?taskId=6&examTitle=%E6%9C%9F%E4%B8%AD%E8%AF%AD%E6%96%87&questionNo=2');
+    await screen.findByAltText('记录 #101 原始图片');
+
+    expect((screen.getByLabelText('按考试名筛选') as HTMLSelectElement).value).toBe('期中语文');
+    expect((screen.getByLabelText('按第几题筛选') as HTMLSelectElement).value).toBe('2');
+    expect(screen.getByText('任务 #6')).toBeInTheDocument();
+
+    // 手动切换考试后，自动清除 taskId 锁定
+    await userEvent.selectOptions(screen.getByLabelText('按考试名筛选'), '期末数学');
+    await waitFor(() => {
+      const recordCalls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith('/api/records?'));
+      const last = recordCalls[recordCalls.length - 1];
+      expect(last).toContain('examTitle=%E6%9C%9F%E6%9C%AB%E6%95%B0%E5%AD%A6');
+      expect(last).not.toContain('taskId=');
+    });
+  });
+
+  it('仅带 taskId 旧链接进入时，自动从首条记录回显考试名与题号到筛选框', async () => {
+    renderPage('user', '/records?taskId=6');
+    await screen.findByAltText('记录 #101 原始图片');
+
+    expect((screen.getByLabelText('按考试名筛选') as HTMLSelectElement).value).toBe('期中语文');
+    expect((screen.getByLabelText('按第几题筛选') as HTMLSelectElement).value).toBe('2');
+  });
+
+  it('详情页同时有原图和识别文本时默认并排对照，并支持三态视图切换', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/records/grd_101') {
+        return json(200, {
+          ...sampleRecord(),
+          ocr: '这是学生手写答案识别文本',
+          reasons: ['要点 1 正确'],
+          comment: '整体不错',
+          task: {
+            examTitle: '期中语文',
+            questionNo: '2',
+            subject: '语文',
+            questionType: '简答',
+            platformHost: 'a.example',
+            maxScore: 6,
+          },
+        });
+      }
+      if (url.endsWith('/image')) {
+        return new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderPage('user', '/records/grd_101');
+    await screen.findByText('这是学生手写答案识别文本');
+    expect(screen.getByText('答卷原始图片')).toBeInTheDocument();
+    expect(screen.getByText('识别文本')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '并排对照' })).toHaveAttribute('aria-pressed', 'true');
+
+    await userEvent.click(screen.getByRole('button', { name: '仅看原图' }));
+    expect(screen.getByText('答卷原始图片')).toBeInTheDocument();
+    expect(screen.queryByText('识别文本')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '仅看识别文本' }));
+    expect(screen.queryByText('答卷原始图片')).not.toBeInTheDocument();
+    expect(screen.getByText('识别文本')).toBeInTheDocument();
   });
 });
