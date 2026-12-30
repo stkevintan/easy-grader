@@ -782,6 +782,7 @@ function RecordsList() {
               value={displayQuestionNo}
               onChange={(e) =>
                 updateQuery({
+                  ...(displayExamTitle && !examTitle ? { examTitle: displayExamTitle } : {}),
                   questionNo: e.target.value,
                   taskId: '',
                 })

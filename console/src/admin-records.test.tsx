@@ -223,12 +223,22 @@ describe('RecordsPage 统一评分记录（原图预览、筛选、多重排序�
     });
   });
 
-  it('仅带 taskId 旧链接进入时，自动从首条记录回显考试名与题号到筛选框', async () => {
+  it('仅带 taskId 旧链接进入时，自动从首条记录回显考试名与题号到筛选框，切题号时保留考试名', async () => {
     renderPage('user', '/records?taskId=6');
     await screen.findByAltText('记录 #101 原始图片');
 
     expect((screen.getByLabelText('按考试名筛选') as HTMLSelectElement).value).toBe('期中语文');
     expect((screen.getByLabelText('按第几题筛选') as HTMLSelectElement).value).toBe('2');
+
+    // 切换题号时应解除 taskId 并把推断出的考试名保留到 URL 中
+    await userEvent.selectOptions(screen.getByLabelText('按第几题筛选'), '10');
+    await waitFor(() => {
+      const recordCalls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith('/api/records?'));
+      const last = recordCalls[recordCalls.length - 1];
+      expect(last).toContain('examTitle=%E6%9C%9F%E4%B8%AD%E8%AF%AD%E6%96%87');
+      expect(last).toContain('questionNo=10');
+      expect(last).not.toContain('taskId=');
+    });
   });
 
   it('详情页同时有原图和识别文本时默认并排对照，并支持三态视图切换', async () => {
